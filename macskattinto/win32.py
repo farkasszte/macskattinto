@@ -16,6 +16,7 @@ WPARAM = ctypes.c_size_t
 LPARAM = ctypes.c_ssize_t
 WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wintypes.HWND, wintypes.UINT, WPARAM, LPARAM)
 HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, WPARAM, LPARAM)
+WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, LPARAM)
 
 WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010         # a window zárása (a futó példány leállításához külső PostMessage-val is)
@@ -41,6 +42,9 @@ DIB_CACHE = 6             # LayeredWindow: ennyi (w, h)-hoz tartozó DIB maradjo
 
 WH_MOUSE_LL = 14
 WS_POPUP = 0x80000000
+WS_CAPTION = 0x00C00000
+GWL_STYLE = -16
+GWL_EXSTYLE = -20
 WS_EX_LAYERED = 0x00080000
 WS_EX_TRANSPARENT = 0x00000020
 WS_EX_TOPMOST = 0x00000008
@@ -118,13 +122,18 @@ _SHELL_OVERLAY_PROCS = frozenset((
     "shellhost.exe",                        # Win11 24H2/25H2 Értesítések / Naptár / Gyorsbeállítások
     "textinputhost.exe",                    # Win+V vágólap, Win+. emoji panel
     "screenclippinghost.exe",               # Win+Shift+S / PrtSc képernyőmetsző overlay
-    "snippingtool.exe",                     # Windows 11 Képmetsző (Snipping Tool)
 ))
 WDA_NONE = 0x00000000
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
 VK_LBUTTON = 0x01
 VK_RBUTTON = 0x02
 VK_MBUTTON = 0x04
+VK_SHIFT = 0x10
+VK_SNAPSHOT = 0x2C
+VK_LWIN = 0x5B
+VK_RWIN = 0x5C
+DWMWA_CLOAKED = 14
+_CAPTURE_PROCS = frozenset(("screenclippinghost.exe", "snippingtool.exe"))
 
 
 class POINT(ctypes.Structure):
@@ -262,6 +271,14 @@ def _setup_prototypes():
     user32.GetClassNameW.restype = ctypes.c_int
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    user32.EnumWindows.argtypes = [WNDENUMPROC, LPARAM]
+    user32.EnumWindows.restype = wintypes.BOOL
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
+    user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user32.GetWindowRect.restype = wintypes.BOOL
+    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    user32.GetWindowLongW.restype = ctypes.c_long
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD,
@@ -399,6 +416,21 @@ def monitor_handle(x, y):
         return user32.MonitorFromPoint(POINT(int(x), int(y)), 2) or None
     except Exception:
         return None
+
+
+def monitor_rect(x, y):
+    """A pont alatti monitor teljes területe tálcával együtt (left, top, right, bottom)."""
+    try:
+        hm = monitor_handle(x, y)
+        if hm:
+            mi = MONITORINFOEXW()
+            mi.cbSize = ctypes.sizeof(mi)
+            if user32.GetMonitorInfoW(hm, ctypes.byref(mi)):
+                r = mi.rcMonitor
+                return int(r.left), int(r.top), int(r.right), int(r.bottom)
+    except Exception:
+        pass
+    return 0, 0, 1920, 1080
 
 
 def monitor_work_area(x, y):
@@ -558,30 +590,143 @@ def cursor_kind():
         return "arrow"
 
 
-def is_shell_overlay_active():
-    """True, ha olyan rendszerfelület (Win+Tab, Alt+Tab, Start, Keresés, Gyorsbeállítások)
-    van elöl, amely elfedheti a macskát — ilyenkor a rendszerkurzort visszaállítjuk."""
+def _hwnd_exe_name(hwnd):
+    """A megadott ablak folyamatának kisbetűs fájlneve (pl. 'screenclippinghost.exe') vagy ''."""
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return ""
+    hp = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+    if not hp:
+        return ""
     try:
-        fg = user32.GetForegroundWindow()
-        if not fg:
-            return False
-        buf = ctypes.create_unicode_buffer(64)
-        if user32.GetClassNameW(fg, buf, 64) > 0 and buf.value in _SHELL_OVERLAY_CLASSES:
+        pbuf = ctypes.create_unicode_buffer(260)
+        sz = wintypes.DWORD(260)
+        if kernel32.QueryFullProcessImageNameW(hp, 0, pbuf, ctypes.byref(sz)):
+            return os.path.basename(pbuf.value).lower()
+    finally:
+        kernel32.CloseHandle(hp)
+    return ""
+
+
+def _is_cloaked(hwnd):
+    try:
+        dwmapi = ctypes.WinDLL("dwmapi", use_last_error=True)
+        dwmapi.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD,
+                                                ctypes.c_void_p, wintypes.DWORD]
+        dwmapi.DwmGetWindowAttribute.restype = ctypes.c_long
+        val = wintypes.DWORD(0)
+        if dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(val), ctypes.sizeof(val)) == 0:
+            return val.value != 0
+    except Exception:
+        pass
+    return False
+
+
+def is_capture_hotkey_down():
+    """True, ha épp a Win+Shift+S vagy a PrtSc képernyőkép-billentyű van lenyomva."""
+    try:
+        if user32.GetAsyncKeyState(VK_SNAPSHOT) & 0x8000:
             return True
-        pid = wintypes.DWORD(0)
-        user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
-        if pid.value:
-            hp = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
-            if hp:
-                try:
-                    pbuf = ctypes.create_unicode_buffer(260)
-                    sz = wintypes.DWORD(260)
-                    if kernel32.QueryFullProcessImageNameW(hp, 0, pbuf, ctypes.byref(sz)):
-                        exe = os.path.basename(pbuf.value).lower()
-                        if exe in _SHELL_OVERLAY_PROCS:
-                            return True
-                finally:
-                    kernel32.CloseHandle(hp)
+        win_down = bool((user32.GetAsyncKeyState(VK_LWIN) & 0x8000)
+                        or (user32.GetAsyncKeyState(VK_RWIN) & 0x8000))
+        if win_down and (user32.GetAsyncKeyState(VK_SHIFT) & 0x8000) \
+                and (user32.GetAsyncKeyState(ord("S")) & 0x8000):
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def has_visible_capture_overlay():
+    """True, ha látható, nem elfedett ScreenClippingHost ablak vagy teljesképernyős SnippingTool overlay fut."""
+    found = False
+
+    def _cb(hwnd, _lp):
+        nonlocal found
+        try:
+            if not user32.IsWindowVisible(hwnd):
+                return True
+            rc = wintypes.RECT()
+            if not user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                return True
+            w, h = rc.right - rc.left, rc.bottom - rc.top
+            if w < 120 or h < 40:
+                return True
+            exe = _hwnd_exe_name(hwnd)
+            if exe not in _CAPTURE_PROCS:
+                return True
+            if _is_cloaked(hwnd):
+                return True
+            if exe == "screenclippinghost.exe":
+                found = True
+                return False
+            # SnippingTool.exe: a normal/maximalizált szerkesztőablakot NE keverjük össze a rögzítő overlay-jel!
+            # Valódi rögzítő overlay = keret nélküli, WS_EX_TOPMOST, teljes monitor (tálcával együtt).
+            style = user32.GetWindowLongW(hwnd, GWL_STYLE)
+            exstyle = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            if (style & WS_CAPTION) or not (exstyle & WS_EX_TOPMOST):
+                return True
+            ml, mt, mr, mb = monitor_rect((rc.left + rc.right) // 2, (rc.top + rc.bottom) // 2)
+            if rc.left <= ml + 2 and rc.top <= mt + 2 and rc.right >= mr - 2 and rc.bottom >= mb - 2:
+                found = True
+                return False
+        except Exception:
+            pass
+        return True
+
+    try:
+        cb = WNDENUMPROC(_cb)
+        user32.EnumWindows(cb, 0)
+    except Exception:
+        pass
+    return found
+
+
+_TRAY_OVERFLOW_CLASSES = frozenset((
+    "TopLevelWindowForOverflowXamlIsland",  # Win11 tálca túlcsordulás
+    "NotifyIconOverflowWindow",             # Tálca ikon-túlcsordulás
+))
+
+
+def is_capture_active():
+    """True, ha képernyőkép-készítő (Win+Shift+S / PrtSc / ScreenClippingHost / teljesképernyős SnippingTool) aktív."""
+    try:
+        if is_capture_hotkey_down():
+            return True
+        fg = user32.GetForegroundWindow()
+        if fg:
+            buf = ctypes.create_unicode_buffer(64)
+            if user32.GetClassNameW(fg, buf, 64) > 0 and buf.value in (
+                "Microsoft-Windows-SnipperToolbar",
+                "Microsoft-Windows-SnipperCaptureForm",
+            ):
+                return True
+            if _hwnd_exe_name(fg) == "screenclippinghost.exe":
+                return True
+        if has_visible_capture_overlay():
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def is_shell_overlay_active(ignore_tray_overflow=False):
+    """True, ha olyan rendszerfelület (Win+Tab, Alt+Tab, Start, Keresés, Gyorsbeállítások,
+    Win+Shift+S Képmetsző) van elöl, amely elfedi a macskát — ilyenkor visszaadjuk az irányítást a Windowsnak."""
+    try:
+        if is_capture_active():
+            return True
+        fg = user32.GetForegroundWindow()
+        if fg:
+            buf = ctypes.create_unicode_buffer(64)
+            if user32.GetClassNameW(fg, buf, 64) > 0:
+                cls = buf.value
+                if cls in _SHELL_OVERLAY_CLASSES:
+                    if not (ignore_tray_overflow and cls in _TRAY_OVERFLOW_CLASSES):
+                        return True
+            if _hwnd_exe_name(fg) in _SHELL_OVERLAY_PROCS:
+                return True
     except Exception:
         pass
     return False

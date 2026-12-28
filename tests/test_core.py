@@ -220,16 +220,19 @@ class TestMacskattintoCore(unittest.TestCase):
             self.assertTrue(win32.is_shell_overlay_active())
         with patch.object(win32.user32, "GetForegroundWindow", return_value=123), \
              patch.object(win32.user32, "GetClassNameW", side_effect=fake_cls("Chrome_WidgetWin_1")), \
-             patch.object(win32.user32, "GetWindowThreadProcessId", return_value=1):
+             patch.object(win32.user32, "GetWindowThreadProcessId", return_value=1), \
+             patch.object(win32, "is_capture_hotkey_down", return_value=False), \
+             patch.object(win32, "has_visible_capture_overlay", return_value=False):
             self.assertFalse(win32.is_shell_overlay_active())
         def fake_pid(_hwnd, ptr):
             ptr._obj.value = 4242
             return 1
 
-        for exe_path in (
-            r"C:\Windows\SystemApps\ShellHost.exe",
-            r"C:\Windows\SystemApps\ScreenClippingHost.exe",
-            r"C:\Program Files\WindowsApps\SnippingTool.exe",
+        for exe_path, expected in (
+            (r"C:\Windows\SystemApps\ShellHost.exe", True),
+            (r"C:\Windows\SystemApps\ScreenClippingHost.exe", True),
+            # SnippingTool.exe szerkesztőablak magában NE állítsa meg a macskát
+            (r"C:\Program Files\WindowsApps\SnippingTool.exe", False),
         ):
             def _make_exe(p):
                 def _fn(_hp, _fl, buf, sz_ptr):
@@ -243,8 +246,10 @@ class TestMacskattintoCore(unittest.TestCase):
                  patch.object(win32.user32, "GetWindowThreadProcessId", side_effect=fake_pid), \
                  patch.object(win32.kernel32, "OpenProcess", return_value=999), \
                  patch.object(win32.kernel32, "QueryFullProcessImageNameW", side_effect=_make_exe(exe_path)), \
-                 patch.object(win32.kernel32, "CloseHandle", return_value=1):
-                self.assertTrue(win32.is_shell_overlay_active(), exe_path)
+                 patch.object(win32.kernel32, "CloseHandle", return_value=1), \
+                 patch.object(win32, "is_capture_hotkey_down", return_value=False), \
+                 patch.object(win32, "has_visible_capture_overlay", return_value=False):
+                self.assertEqual(win32.is_shell_overlay_active(), expected, exe_path)
 
     def test_cursor_kind_distinguishes_custom_and_hidden(self):
         mapping = {
@@ -384,6 +389,23 @@ class TestMacskattintoCore(unittest.TestCase):
         self.assertEqual(res, 1)
         self.assertEqual(seen, [None])
 
+    def test_capture_wins_even_over_open_panel(self):
+        with patch.object(win32, "is_capture_active", return_value=True):
+            self.assertTrue(win32.is_shell_overlay_active(ignore_tray_overflow=True))
+
+        def fake_cls(name):
+            def _fn(_hwnd, buf, _n):
+                buf.value = name
+                return len(name)
+            return _fn
+
+        with patch.object(win32, "is_capture_active", return_value=False), \
+             patch.object(win32.user32, "GetForegroundWindow", return_value=123), \
+             patch.object(win32.user32, "GetClassNameW", side_effect=fake_cls("TopLevelWindowForOverflowXamlIsland")), \
+             patch.object(win32, "_hwnd_exe_name", return_value="explorer.exe"):
+            self.assertFalse(win32.is_shell_overlay_active(ignore_tray_overflow=True))
+            self.assertTrue(win32.is_shell_overlay_active(ignore_tray_overflow=False))
+
     def test_panel_github_link(self):
         class FakeApp:
             dpi = 1.0
@@ -436,6 +458,50 @@ class TestMacskattintoCore(unittest.TestCase):
             im_up_r = sp._strip("up_right", "roll")
             self.assertEqual(im_left.getpixel((10, 10))[0], 255)
             self.assertEqual(im_up_r.getpixel((10, 10))[1], 255)
+
+    def test_shell_overlay_pauses_and_unhooks(self):
+        a = object.__new__(appmod.App)
+        a.cfg = dict(config.DEFAULT_CONFIG, hide_pointer=True, visible=True, rest_corner=False)
+        a._shell_overlay = False
+        a._overlay_next = 0.0
+        a._overlay_hold_until = 0.0
+        a._cursor_suppressed = False
+        a.hook = 555
+        a.hook_cb = None
+        a.events = appmod.deque([("down", 1, 10, 10)])
+        a._cat_moving = True
+        a.panel = type("P", (), {"is_open": False, "_x": 0, "_y": 0, "w": 0, "h": 0})()
+
+        class _W:
+            def __init__(self):
+                self.visible = True
+
+            def hide(self):
+                self.visible = False
+
+        a.cat_win, a.fx_win, a.marker_win = _W(), _W(), _W()
+        a.brain = type("B", (), {"last_px": 0, "last_py": 0})()
+        unhooked = []
+        rehooked = []
+        with patch.object(appmod, "is_shell_overlay_active", return_value=True), \
+             patch.object(appmod, "hide_system_cursor") as hc, \
+             patch.object(win32.user32, "UnhookWindowsHookEx", lambda h: unhooked.append(h) or 1), \
+             patch.object(win32.user32, "SetWindowsHookExW", lambda *x: rehooked.append(1) or 999):
+            a._sync_shell_overlay(1.0, 500, 500)
+            self.assertTrue(a._shell_overlay)
+            self.assertEqual(unhooked, [555])
+            self.assertIsNone(a.hook)
+            self.assertEqual(len(a.events), 0)
+            self.assertFalse(a.cat_win.visible)
+            hc.assert_called_with(False)
+        with patch.object(appmod, "is_shell_overlay_active", return_value=False), \
+             patch.object(appmod, "hide_system_cursor") as hc, \
+             patch.object(win32.user32, "SetWindowsHookExW", lambda *x: rehooked.append(1) or 999):
+            a._sync_shell_overlay(2.0, 500, 500)
+            self.assertFalse(a._shell_overlay)
+            self.assertEqual(a.hook, 999)
+            self.assertTrue(rehooked)
+            hc.assert_called_with(True)
 
     def test_reduce_motion_blocks_spin_roll_purr(self):
         b = brain.Brain(self.sp, 0.0, 500, 500, 500, 500)

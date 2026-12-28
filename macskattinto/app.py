@@ -126,6 +126,7 @@ class App:
         self._panel_hide_t = None
         self._shell_overlay = False
         self._overlay_next = 0.0
+        self._overlay_hold_until = 0.0
         self._cursor_suppressed = False
         self._picking_spot = False
         self._update_checking = False
@@ -315,11 +316,13 @@ class App:
     def _tray_add(self):
         ico_path = os.path.join(config.ASSETS, "cat.ico")
         if not os.path.isfile(ico_path):
-            # Friss repó-klónnál / exe-nél nincs assets/cat.ico: az aktív kisállatból generálunk egyet
+            # Friss repó-klónnál / exe-nél nincs assets/cat.ico: az alap Vörös (vagy aktív) cicából generáljuk
             try:
                 import tempfile
                 from PIL import Image
-                src = os.path.join(self.sprites.frames_dir, "left", "idle.webp")
+                src = os.path.join(config.PETS, "orange", "left", "idle.webp")
+                if not os.path.isfile(src):
+                    src = os.path.join(self.sprites.frames_dir, "left", "idle.webp")
                 if os.path.isfile(src):
                     with Image.open(src) as strip:
                         cell = strip.convert("RGBA").crop((0, 0, self.sprites.cw, self.sprites.ch))
@@ -685,18 +688,56 @@ class App:
         self.marker_pinned = hide and bool(self.cfg.get("marker_always"))
         hide_system_cursor(hide)
 
+    def _set_hook(self, enabled):
+        """A WH_MOUSE_LL egérhook ki-/bekapcsolása (rendszerfelület / képmetsző közben elengedve)."""
+        if enabled:
+            if not self.hook:
+                self.hook = user32.SetWindowsHookExW(WH_MOUSE_LL, self.hook_cb, HINST, 0)
+        else:
+            if self.hook:
+                try:
+                    user32.UnhookWindowsHookEx(self.hook)
+                except Exception:
+                    pass
+                self.hook = None
+            self.events.clear()
+
     def _sync_shell_overlay(self, now, px=None, py=None):
-        """Win+Tab / Alt+Tab / Start / Keresés / Win+Shift+S közben a rendszerkurzort visszaállítja."""
+        """Win+Tab / Alt+Tab / Start / Keresés / Win+Shift+S közben megállítja a macskás kurzort
+        és teljesen átadja az irányítást (kurzor + egérhook) a Windowsnak."""
         if now < self._overlay_next:
             return
         self._overlay_next = now + 0.05
         over_panel = (px is not None and py is not None and self._over_panel(px, py))
-        active = (bool(self.cfg.get("hide_pointer")) and bool(self.cfg.get("visible"))
-                  and not bool(self.cfg.get("rest_corner")) and not over_panel
-                  and is_shell_overlay_active())
+        can_check = bool(self.cfg.get("visible")) and not bool(self.cfg.get("rest_corner"))
+        detected = can_check and is_shell_overlay_active(ignore_tray_overflow=over_panel)
+        if detected:
+            # Rövid grace (0,6 s), hogy a Win+Shift+S lenyomása és a capture-ablak megjelenése közt se villanjon vissza
+            self._overlay_hold_until = now + 0.6
+        active = can_check and (detected or now < self._overlay_hold_until)
         if active != self._shell_overlay:
             self._shell_overlay = active
-            self.apply_pointer()
+            if active:
+                # Teljes átadás a Windowsnak: natív kurzor vissza, hook le, ablakok elrejtve
+                hide_system_cursor(False)
+                self.marker_pinned = False
+                self._set_hook(False)
+                self.cat_win.hide()
+                self.fx_win.hide()
+                self.marker_win.hide()
+                self._cursor_suppressed = True
+            else:
+                # Irányítás visszavétele: hook vissza, pozíciók szinkronizálva, kurzor újra rejtve
+                self._set_hook(True)
+                self._tick_last = None
+                if px is not None and py is not None:
+                    self.brain.last_px, self.brain.last_py = px, py
+                    self._trail_last = (px, py)
+                self.last_frame_key = None
+                self.last_marker_key = None
+                self.last_fx_key = None
+                self._cursor_suppressed = False
+                self.apply_pointer()
 
     def set_visible(self, vis):
         self.cfg["visible"] = bool(vis)
@@ -865,6 +906,12 @@ class App:
     # -------------------------------------------------------- képkocka
     def tick(self, now, dt):
         px, py = self.cursor_pos()
+        self._sync_shell_overlay(now, px, py)
+        if self._shell_overlay:
+            # Teljesen átadva a Windowsnak (képmetsző / Win+Tab / Start): macska áll, hook lent
+            self.events.clear()
+            self._cat_moving = False
+            return
         events = list(self.events)
         self.events.clear()
         if self._picking_spot:
@@ -884,10 +931,8 @@ class App:
                 events = []
         else:
             self._close_panel_if_outside(events)
-        self._sync_shell_overlay(now, px, py)
         ck = (cursor_kind()
-              if (not self.cfg.get("rest_corner") and not self._shell_overlay
-                  and not self._over_panel(px, py))
+              if (not self.cfg.get("rest_corner") and not self._over_panel(px, py))
               else "arrow")
         self.brain.next_press_on_text = (ck == "ibeam")
         guard_active = self._update_guard(now, px, py, ck)
