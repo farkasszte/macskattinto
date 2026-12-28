@@ -686,10 +686,10 @@ class App:
         hide_system_cursor(hide)
 
     def _sync_shell_overlay(self, now, px=None, py=None):
-        """Win+Tab / Alt+Tab / Start / Keresés közben a rendszerkurzort átmenetileg visszaállítja."""
+        """Win+Tab / Alt+Tab / Start / Keresés / Win+Shift+S közben a rendszerkurzort visszaállítja."""
         if now < self._overlay_next:
             return
-        self._overlay_next = now + 0.1
+        self._overlay_next = now + 0.05
         over_panel = (px is not None and py is not None and self._over_panel(px, py))
         active = (bool(self.cfg.get("hide_pointer")) and bool(self.cfg.get("visible"))
                   and not bool(self.cfg.get("rest_corner")) and not over_panel

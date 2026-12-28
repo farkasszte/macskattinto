@@ -78,10 +78,9 @@ class _PanelPainter:
     def __init__(self, scale, dark=False):
         self.s = max(0.5, float(scale or 1.0))
         self.pal = DARK_THEME if dark else LIGHT_THEME
-        self.f_title = _font(15 * self.s, True)
-        self.f_label = _font(12.5 * self.s)
-        self.f_seg = _font(11.5 * self.s)
-        self.f_small = _font(10.5 * self.s)
+        self.f_title = _font(16 * self.s, True)   # fejléc
+        self.f_label = _font(13 * self.s)         # sorok, szekció-címek, fő gomb
+        self.f_seg = _font(12 * self.s)           # minden szegmens-választó, meta, link
         self.canvas = Image.new("RGBA", (self.px(PANEL_W), self.px(1400)), (0, 0, 0, 0))
         self.d = ImageDraw.Draw(self.canvas)
         self.regions = []
@@ -142,7 +141,7 @@ class _PanelPainter:
         if caption:
             self.d.text((p(20), p(y)), caption, font=self.f_label, fill=self.pal["txt"])
             if warn:
-                self.d.text((p(PANEL_W - 20), p(y + 1)), warn, font=self.f_small,
+                self.d.text((p(PANEL_W - 20), p(y + 1)), warn, font=self.f_seg,
                             fill=self.pal["warn"], anchor="rt")
             y += 18
         self.seg(20, y, PANEL_W - 40, 27, items, sel, fnt)
@@ -284,7 +283,7 @@ class Panel:
         if show_corners:
             ty = pt.sblock(ty, "",
                            [("rest_pos:" + k, lab, None) for k, lab in REST_CORNERS],
-                           "rest_pos:" + cfg.get("rest_pos", "br"), pt.f_small)
+                           "rest_pos:" + cfg.get("rest_pos", "br"))
             if show_custom_btn:
                 picking = bool(getattr(self.app, "_picking_spot", False))
                 rc = cfg.get("rest_custom")
@@ -294,7 +293,7 @@ class Panel:
                     lab = f"Hely kijelölése… (jelenleg: {int(rc[0])}, {int(rc[1])})"
                 else:
                     lab = "Hely kijelölése…"
-                ty = pt.sblock(ty, "", [("pick_spot", lab, None)], "pick_spot" if picking else "", pt.f_small)
+                ty = pt.sblock(ty, "", [("pick_spot", lab, None)], "pick_spot" if picking else "")
         ty = pt.sblock_pair(
             ty,
             "Szöveg fölött",
@@ -303,7 +302,6 @@ class Panel:
             "Követési távolság",
             [("follow_dist:" + k, lab, None) for k, lab in FOLLOW_DISTS],
             "follow_dist:" + cfg.get("follow_dist", "near"),
-            pt.f_small,
         )
         pt.sblock(ty, "Húzáskor",
                   [("drag_mode:" + k, lab, None) for k, lab in DRAG_MODES],
@@ -354,7 +352,7 @@ class Panel:
         ty = pt.trow(ty, "Indulás a Windows-zal", bool(autostart_enabled()), "autostart")
         ty = pt.sblock(ty, "Gyorsbillentyű",
                        [("hotkey:" + nm, nm, None) for nm, _m, _v in HOTKEYS],
-                       "hotkey:" + cfg.get("hotkey", HOTKEYS[0][0]), pt.f_small, warn=hk_warn)
+                       "hotkey:" + cfg.get("hotkey", HOTKEYS[0][0]), warn=hk_warn)
         y += h4 + 6
 
         # lábléc: Kilépés + súgó
@@ -364,13 +362,13 @@ class Panel:
                   font=pt.f_label, fill=pt.pal["danger"], anchor="mm")
         pt.regions.append(("quit", p(16), p(y - 2), p(20 + 92), p(y + 31)))
         gh_txt = "github.com/farkasszte/macskattinto"
-        gh_w = pt.d.textlength(gh_txt, font=pt.f_small) / pt.s
+        gh_w = pt.d.textlength(gh_txt, font=pt.f_seg) / pt.s
         gh_x1 = PANEL_W - 20
         gh_x0 = gh_x1 - gh_w
         gh_col = pt.pal["link"]
         pt.d.text((p(gh_x1), p(y + 14.5)), gh_txt,
-                  font=pt.f_small, fill=gh_col, anchor="rm")
-        pt.d.line([(p(gh_x0), p(y + 21)), (p(gh_x1), p(y + 21))],
+                  font=pt.f_seg, fill=gh_col, anchor="rm")
+        pt.d.line([(p(gh_x0), p(y + 22)), (p(gh_x1), p(y + 22))],
                   fill=gh_col, width=max(1, p(1)))
         pt.regions.append(("github", p(gh_x0 - 4), p(y + 2), p(gh_x1 + 4), p(y + 27)))
         y += 29 + 7

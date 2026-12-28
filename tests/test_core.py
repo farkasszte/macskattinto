@@ -226,18 +226,25 @@ class TestMacskattintoCore(unittest.TestCase):
             ptr._obj.value = 4242
             return 1
 
-        def fake_exe(_hp, _fl, buf, sz_ptr):
-            buf.value = r"C:\Windows\SystemApps\ShellHost.exe"
-            sz_ptr._obj.value = len(buf.value)
-            return 1
+        for exe_path in (
+            r"C:\Windows\SystemApps\ShellHost.exe",
+            r"C:\Windows\SystemApps\ScreenClippingHost.exe",
+            r"C:\Program Files\WindowsApps\SnippingTool.exe",
+        ):
+            def _make_exe(p):
+                def _fn(_hp, _fl, buf, sz_ptr):
+                    buf.value = p
+                    sz_ptr._obj.value = len(p)
+                    return 1
+                return _fn
 
-        with patch.object(win32.user32, "GetForegroundWindow", return_value=123), \
-             patch.object(win32.user32, "GetClassNameW", side_effect=fake_cls("Windows.UI.Core.CoreWindow")), \
-             patch.object(win32.user32, "GetWindowThreadProcessId", side_effect=fake_pid), \
-             patch.object(win32.kernel32, "OpenProcess", return_value=999), \
-             patch.object(win32.kernel32, "QueryFullProcessImageNameW", side_effect=fake_exe), \
-             patch.object(win32.kernel32, "CloseHandle", return_value=1):
-            self.assertTrue(win32.is_shell_overlay_active())
+            with patch.object(win32.user32, "GetForegroundWindow", return_value=123), \
+                 patch.object(win32.user32, "GetClassNameW", side_effect=fake_cls("Windows.UI.Core.CoreWindow")), \
+                 patch.object(win32.user32, "GetWindowThreadProcessId", side_effect=fake_pid), \
+                 patch.object(win32.kernel32, "OpenProcess", return_value=999), \
+                 patch.object(win32.kernel32, "QueryFullProcessImageNameW", side_effect=_make_exe(exe_path)), \
+                 patch.object(win32.kernel32, "CloseHandle", return_value=1):
+                self.assertTrue(win32.is_shell_overlay_active(), exe_path)
 
     def test_cursor_kind_distinguishes_custom_and_hidden(self):
         mapping = {

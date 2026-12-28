@@ -107,6 +107,8 @@ _SHELL_OVERLAY_CLASSES = frozenset((
     "TopLevelWindowForOverflowXamlIsland",  # Win11 tálca túlcsordulás
     "NotifyIconOverflowWindow",             # Tálca ikon-túlcsordulás
     "ControlCenterWindow",                  # Win11 Gyorsbeállítások / Értesítési központ
+    "Microsoft-Windows-SnipperToolbar",     # Win10/11 Képmetsző eszköztár
+    "Microsoft-Windows-SnipperCaptureForm", # Win10/11 Képmetsző kijelölő-felület
 ))
 _SHELL_OVERLAY_PROCS = frozenset((
     "startmenuexperiencehost.exe",
@@ -115,6 +117,8 @@ _SHELL_OVERLAY_PROCS = frozenset((
     "shellexperiencehost.exe",
     "shellhost.exe",                        # Win11 24H2/25H2 Értesítések / Naptár / Gyorsbeállítások
     "textinputhost.exe",                    # Win+V vágólap, Win+. emoji panel
+    "screenclippinghost.exe",               # Win+Shift+S / PrtSc képernyőmetsző overlay
+    "snippingtool.exe",                     # Windows 11 Képmetsző (Snipping Tool)
 ))
 WDA_NONE = 0x00000000
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
