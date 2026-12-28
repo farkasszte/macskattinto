@@ -12,7 +12,7 @@ APP_ENTRY = os.path.join(HERE, "app.py")
 ASSETS = os.path.join(_BUNDLE, "assets")
 PETS = os.path.join(HERE, "pets")          # kisállat-csomagok (pack.json + <irány>/<anim>.webp)
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 GITHUB_REPO = "farkasszte/macskattinto"
 
 DEFAULT_CONFIG = {

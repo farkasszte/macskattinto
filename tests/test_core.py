@@ -374,6 +374,26 @@ class TestMacskattintoCore(unittest.TestCase):
         self.assertEqual(res, 1)
         self.assertEqual(seen, [None])
 
+    def test_panel_github_link(self):
+        class FakeApp:
+            dpi = 1.0
+            _hotkey_ok = True
+            _picking_spot = False
+            cfg = dict(config.DEFAULT_CONFIG)
+
+            class sprites:
+                @staticmethod
+                def pets_info():
+                    return [("orange", "Vörös macska", (242, 146, 52))]
+
+        _w, _h, _d, regs = panel.Panel(FakeApp())._draw()
+        self.assertIn("github", [r[0] for r in regs])
+        a = object.__new__(appmod.App)
+        a.panel = type("P", (), {"refresh": lambda *x: None})()
+        with patch.object(appmod.webbrowser, "open") as wb:
+            a.panel_action("github")
+        wb.assert_called_once_with(f"https://github.com/{config.GITHUB_REPO}")
+
     def test_reduce_motion_blocks_spin_roll_purr(self):
         b = brain.Brain(self.sp, 0.0, 500, 500, 500, 500)
         b.reduce_motion = True
@@ -432,19 +452,44 @@ class TestMacskattintoCore(unittest.TestCase):
         a.k = 1.0
         a.dpi = 1.0
         a._shell_overlay = False
+        a._trail_ux, a._trail_uy = -1.0, 0.0
+        a._trail_last = (500, 500)
+        a._dodge_sx = a._dodge_sy = 1
         a.panel = type("P", (), {"is_open": False, "_x": 0, "_y": 0, "w": 0, "h": 0})()
-        a.brain = type("B", (), {"svx": 1.0, "svy": 0.0})()
+        a.brain = brain.Brain(self.sp, 0.0, 500, 500, 500, 500)
         with patch.object(appmod, "monitor_work_area", return_value=(0, 0, 1920, 1032)):
             tx, ty = a._follow_target(500, 500, "ibeam")
             self.assertGreater(tx, 520)
             a.cfg["guard_mode"] = "stay"
             a.cfg["follow_dist"] = "far"
-            tx2, _ty2 = a._follow_target(500, 500, "arrow")
+            tx2, ty2 = a._follow_target(500, 500, "arrow")
             self.assertLess(tx2, 430)
+            # 120 tick álló egérnél: a macska nyugodtan megáll, NEM oszcillál oda-vissza!
+            t = 0.0
+            for _ in range(120):
+                t += 1.0 / 60.0
+                a._update_trail(500, 500, 1.0 / 60.0)
+                ttx, tty = a._follow_target(500, 500, "arrow")
+                a.brain.tick(t, 1.0 / 60.0, ttx, tty, [], self.mk.pop, real_px=500, real_py=500)
+            self.assertIn(a.brain.state, ("idle", "sit"))
+            self.assertAlmostEqual(a.brain.x, tx2, delta=1.0)
             a.cfg["rest_corner"] = True
             a.cfg["rest_pos"] = "custom"
             a.cfg["rest_custom"] = [300, 400]
             self.assertEqual(a._follow_target(900, 900, "arrow"), (300.0, 400.0))
+
+    def test_guard_hold_smooths_line_gaps(self):
+        a = object.__new__(appmod.App)
+        a.cfg = dict(config.DEFAULT_CONFIG, guard_mode="hide", rest_corner=False)
+        a._shell_overlay = False
+        a._guard_until = 0.0
+        a._guard_active = False
+        a.panel = type("P", (), {"is_open": False, "_x": 0, "_y": 0, "w": 0, "h": 0})()
+        self.assertTrue(a._update_guard(1.0, 500, 500, "ibeam"))
+        # sorközben 0.15s múlva arrow-t ad vissza → még aktív marad!
+        self.assertTrue(a._update_guard(1.15, 500, 505, "arrow"))
+        # GUARD_HOLD lejárta után kikapcsol
+        self.assertFalse(a._update_guard(1.0 + appmod.GUARD_HOLD + 0.05, 500, 505, "arrow"))
 
     def test_config_validates_new_fields(self):
         with tempfile.TemporaryDirectory() as td:

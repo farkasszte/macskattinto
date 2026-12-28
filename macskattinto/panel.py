@@ -325,8 +325,16 @@ class Panel:
         pt.d.text((p(20 + 44), p(y + 14.5)), "Kilépés",
                   font=pt.f_label, fill=(176, 44, 44, 255), anchor="mm")
         pt.regions.append(("quit", p(16), p(y - 2), p(20 + 92), p(y + 31)))
-        pt.d.text((p(PANEL_W - 20), p(y + 14.5)), "github.com/farkasszte/macskattinto",
-                  font=pt.f_small, fill=TXT2, anchor="rm")
+        gh_txt = "github.com/farkasszte/macskattinto"
+        gh_w = pt.d.textlength(gh_txt, font=pt.f_small) / pt.s
+        gh_x1 = PANEL_W - 20
+        gh_x0 = gh_x1 - gh_w
+        gh_col = (46, 102, 184, 255)
+        pt.d.text((p(gh_x1), p(y + 14.5)), gh_txt,
+                  font=pt.f_small, fill=gh_col, anchor="rm")
+        pt.d.line([(p(gh_x0), p(y + 21)), (p(gh_x1), p(y + 21))],
+                  fill=gh_col, width=max(1, p(1)))
+        pt.regions.append(("github", p(gh_x0 - 4), p(y + 2), p(gh_x1 + 4), p(y + 27)))
         y += 29 + 7
 
         return pt.finish(y + 2)

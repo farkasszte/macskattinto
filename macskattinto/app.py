@@ -89,6 +89,7 @@ from .win32 import (
 
 HIDDEN_HZ = 12.0          # rejtett macskánál (visible=False) ennyi tick elég másodpercenként
 DT_MAX = 0.05             # s: a tickek közti valódi idő felső korlátja (nagy szünet után ne ugorjon)
+GUARD_HOLD = 0.45         # s: szöveg/átméretezés elhagyása után ennyi ideig marad félreállva/rejtve (sorköz ellen)
 
 
 class App:
@@ -128,6 +129,12 @@ class App:
         self._cursor_suppressed = False
         self._picking_spot = False
         self._update_checking = False
+        self._trail_ux, self._trail_uy = 0.78, 0.62
+        self._trail_last = None
+        self._dodge_sx = 1
+        self._dodge_sy = 1
+        self._guard_until = 0.0
+        self._guard_active = False
         now = self._now()
         px, py = self.cursor_pos()
         self._mon = monitor_handle(px, py)
@@ -540,31 +547,66 @@ class App:
         ay = (top + pad_top) if "t" in pos else (bottom - pad_bot)
         return float(ax), float(ay)
 
-    def _follow_target(self, px, py, ck):
+    def _update_trail(self, px, py, dt):
+        """A valódi kurzor utolsó mozgási iránya (sosem a macskáé — 12 px holtsávval rezgés ellen)."""
+        last = getattr(self, "_trail_last", None)
+        if last is None:
+            self._trail_last = (px, py)
+            return
+        dx, dy = px - last[0], py - last[1]
+        m = math.hypot(dx, dy)
+        if m < 12.0:
+            return
+        self._trail_last = (px, py)
+        ux, uy = -dx / m, -dy / m
+        a = 1.0 - math.exp(-max(0.0, dt) / 0.08)
+        tux = self._trail_ux + (ux - self._trail_ux) * a
+        tuy = self._trail_uy + (uy - self._trail_uy) * a
+        tm = math.hypot(tux, tuy)
+        if tm > 1e-3:
+            self._trail_ux, self._trail_uy = tux / tm, tuy / tm
+
+    def _update_guard(self, now, px, py, ck):
+        """Sorköz-hiszterézis: szöveg/átméretezés elhagyása után GUARD_HOLD mp-ig aktív marad."""
+        if (self.cfg.get("rest_corner") or self._shell_overlay
+                or self._over_panel(px, py) or self.cfg.get("guard_mode", "stay") == "stay"):
+            self._guard_until = 0.0
+            self._guard_active = False
+            return False
+        if ck in ("ibeam", "system"):
+            self._guard_until = now + GUARD_HOLD
+            self._guard_active = True
+            return True
+        self._guard_active = now < self._guard_until
+        return self._guard_active
+
+    def _follow_target(self, px, py, ck, guard_active=None):
         """A macska követési célpontja (figyelembe veszi a sarkot, félreállást és követési távolságot)."""
         if self.cfg.get("rest_corner"):
             return self._corner_anchor(px, py)
         guard = self.cfg.get("guard_mode", "stay")
-        if ck in ("ibeam", "system") and guard == "dodge":
+        g_on = (ck in ("ibeam", "system")) if guard_active is None else bool(guard_active)
+        if g_on and guard == "dodge":
             left, top, right, bottom = monitor_work_area(px, py)
             dx = 62.0 * self.k
             dy = 36.0 * self.k
-            tx = px + dx if (px + dx) < (right - 36.0 * self.k) else (px - dx)
-            ty = py + dy if (py + dy) < (bottom - 20.0 * self.k) else (py - dy)
+            if self._dodge_sx > 0 and px + dx > right - 36.0 * self.k:
+                self._dodge_sx = -1
+            elif self._dodge_sx < 0 and px - dx < left + 36.0 * self.k:
+                self._dodge_sx = 1
+            if self._dodge_sy > 0 and py + dy > bottom - 20.0 * self.k:
+                self._dodge_sy = -1
+            elif self._dodge_sy < 0 and py - dy < top + 40.0 * self.k:
+                self._dodge_sy = 1
+            tx = px + self._dodge_sx * dx
+            ty = py + self._dodge_sy * dy
             return float(max(left + 20.0, min(tx, right - 20.0))), float(max(top + 40.0, min(ty, bottom - 12.0)))
         dist_mode = self.cfg.get("follow_dist", "near")
         if dist_mode != "near":
             off = (42.0 if dist_mode == "mid" else 84.0) * self.dpi
-            # a kurzor mozgási iránya mögé, állva jobbra-le eltolva
-            vx, vy = self.brain.svx, self.brain.svy
-            vm = math.hypot(vx, vy)
-            if vm < 0.1:
-                ux, uy = 0.78, 0.62
-            else:
-                ux, uy = -vx / vm, -vy / vm
             left, top, right, bottom = monitor_work_area(px, py)
-            tx = px + ux * off
-            ty = py + uy * off
+            tx = px + self._trail_ux * off
+            ty = py + self._trail_uy * off
             return float(max(left + 20.0, min(tx, right - 20.0))), float(max(top + 40.0, min(ty, bottom - 12.0)))
         return float(px), float(py)
 
@@ -581,6 +623,9 @@ class App:
             return
         if kind == "quit":
             self.quit()
+            return
+        if kind == "github":
+            webbrowser.open(f"https://github.com/{config.GITHUB_REPO}")
             return
         if kind == "visible":
             self.toggle_visible()
@@ -845,7 +890,9 @@ class App:
                   and not self._over_panel(px, py))
               else "arrow")
         self.brain.next_press_on_text = (ck == "ibeam")
-        tx, ty = self._follow_target(px, py, ck)
+        guard_active = self._update_guard(now, px, py, ck)
+        self._update_trail(px, py, dt)
+        tx, ty = self._follow_target(px, py, ck, guard_active=guard_active)
         self.brain.tick(now, dt, tx, ty, events, self.marker.pop, real_px=px, real_py=py)
         self._sync_button_state(now)
         self._cat_moving = bool(self.cfg["visible"]) and self.brain.anim in ("walk", "run")
@@ -869,9 +916,7 @@ class App:
         if now - self._last_raise >= 0.1:
             self._raise()
             self._last_raise = now
-        guard_hide = (ck in ("ibeam", "system") and self.cfg.get("guard_mode", "stay") == "hide"
-                      and not self.cfg.get("rest_corner") and not self._over_panel(px, py)
-                      and not self._shell_overlay)
+        guard_hide = guard_active and self.cfg.get("guard_mode", "stay") == "hide"
         if guard_hide:
             if self.cat_win.visible:
                 self.cat_win.hide()
