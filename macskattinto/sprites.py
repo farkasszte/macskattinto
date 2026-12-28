@@ -293,6 +293,14 @@ class Sprites:
             pth = os.path.join(self.frames_dir, d, anim + ".webp")
             if not os.path.exists(pth):
                 pth = os.path.join(self.frames_dir, d, anim + ".png")
+            if not os.path.exists(pth) and anim == "roll":
+                # A roll csak down/up irányban tárolt (méretcsökkentés)
+                fb = "up" if "up" in d else "down"
+                for ext in (".webp", ".png"):
+                    cand = os.path.join(self.frames_dir, fb, anim + ext)
+                    if os.path.exists(cand):
+                        pth = cand
+                        break
             with Image.open(pth) as src:
                 im = src.convert("RGBa")    # premultiplied: így a kivágás és az átméretezés is helyes
             self._strips[key] = im

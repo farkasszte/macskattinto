@@ -5,20 +5,57 @@ import math
 import os
 from PIL import Image, ImageDraw, ImageFont
 
-from .config import DRAG_MODES, FOLLOW_DISTS, GUARD_MODES, HOTKEYS, MARKERS, REST_CORNERS, SIZES, autostart_enabled
+from .config import (
+    DRAG_MODES,
+    FOLLOW_DISTS,
+    GUARD_MODES,
+    HOTKEYS,
+    MARKERS,
+    REST_CORNERS,
+    SIZES,
+    autostart_enabled,
+    system_dark_theme,
+)
 from .sprites import premul_bgra
 from .win32 import MONITORINFOEXW, POINT, LayeredWindow, user32
 
 PANEL_W = 460          # logikai px szélesség
-PANEL_BG = (248, 248, 244, 255)
-CARD_BG = (236, 236, 232, 255)
-TXT = (26, 26, 28, 255)
-TXT2 = (108, 108, 112, 255)
-ACCENT = (243, 182, 49, 255)
-SEG_BG = (223, 223, 219, 255)
-SEG_SEL = (255, 255, 255, 255)
-PANEL_BORDER = (208, 208, 203, 255)
-TOG_OFF = (203, 203, 199, 255)
+LIGHT_THEME = {
+    "panel_bg": (248, 248, 244, 255),
+    "card_bg": (236, 236, 232, 255),
+    "txt": (26, 26, 28, 255),
+    "txt2": (108, 108, 112, 255),
+    "accent": (243, 182, 49, 255),
+    "seg_bg": (223, 223, 219, 255),
+    "seg_sel": (255, 255, 255, 255),
+    "border": (208, 208, 203, 255),
+    "tog_off": (203, 203, 199, 255),
+    "knob_off": (52, 52, 54, 255),
+    "btn_bg": (228, 228, 224, 255),
+    "quit_bg": (229, 229, 225, 255),
+    "danger": (176, 44, 44, 255),
+    "warn": (196, 48, 48, 255),
+    "link": (46, 102, 184, 255),
+    "sw_border": (0, 0, 0, 64),
+}
+DARK_THEME = {
+    "panel_bg": (30, 31, 36, 255),
+    "card_bg": (42, 44, 51, 255),
+    "txt": (238, 240, 245, 255),
+    "txt2": (162, 166, 178, 255),
+    "accent": (243, 182, 49, 255),
+    "seg_bg": (54, 57, 66, 255),
+    "seg_sel": (32, 34, 40, 255),
+    "border": (68, 71, 82, 255),
+    "tog_off": (76, 80, 92, 255),
+    "knob_off": (212, 215, 224, 255),
+    "btn_bg": (56, 59, 68, 255),
+    "quit_bg": (56, 59, 68, 255),
+    "danger": (244, 114, 114, 255),
+    "warn": (244, 114, 114, 255),
+    "link": (118, 174, 252, 255),
+    "sw_border": (255, 255, 255, 72),
+}
 _FONTS = {}
 
 
@@ -38,8 +75,9 @@ def _font(px, bold=False):
 class _PanelPainter:
     """Segédosztály a beállítás-panel Pillow-s elemeinek (kártya, kapcsoló, szegmens) rajzolásához."""
 
-    def __init__(self, scale):
+    def __init__(self, scale, dark=False):
         self.s = max(0.5, float(scale or 1.0))
+        self.pal = DARK_THEME if dark else LIGHT_THEME
         self.f_title = _font(15 * self.s, True)
         self.f_label = _font(12.5 * self.s)
         self.f_seg = _font(11.5 * self.s)
@@ -54,21 +92,21 @@ class _PanelPainter:
     def card(self, y, h):
         p = self.px
         self.d.rounded_rectangle([p(10), p(y), p(PANEL_W - 10), p(y + h)],
-                                 radius=p(12), fill=CARD_BG)
+                                 radius=p(12), fill=self.pal["card_bg"])
 
     def toggle(self, x, y, w, h, on):
         p = self.px
         self.d.rounded_rectangle([p(x), p(y), p(x + w), p(y + h)],
-                                 radius=p(h / 2.0), fill=ACCENT if on else TOG_OFF)
+                                 radius=p(h / 2.0), fill=self.pal["accent"] if on else self.pal["tog_off"])
         r = h / 2.0 - 2.5
         cx = (x + w - h / 2.0) if on else (x + h / 2.0)
         cy = y + h / 2.0
         self.d.ellipse([p(cx - r), p(cy - r), p(cx + r), p(cy + r)],
-                       fill=(255, 255, 255, 255) if on else (52, 52, 54, 255))
+                       fill=(255, 255, 255, 255) if on else self.pal["knob_off"])
 
     def trow(self, y, label, on, act):
         p = self.px
-        self.d.text((p(20), p(y + 15)), label, font=self.f_label, fill=TXT, anchor="lm")
+        self.d.text((p(20), p(y + 15)), label, font=self.f_label, fill=self.pal["txt"], anchor="lm")
         self.toggle(PANEL_W - 20 - 44, y + 4, 44, 22, on)
         self.regions.append((act, p(12), p(y), p(PANEL_W - 12), p(y + 30)))
         return y + 34
@@ -79,33 +117,33 @@ class _PanelPainter:
             return
         p = self.px
         fnt = fnt or self.f_seg
-        self.d.rounded_rectangle([p(x), p(y), p(x + w), p(y + h)], radius=p(10), fill=SEG_BG)
+        self.d.rounded_rectangle([p(x), p(y), p(x + w), p(y + h)], radius=p(10), fill=self.pal["seg_bg"])
         cw = w / float(n)
         for i, (key, label, sw) in enumerate(items):
             ix = x + i * cw
             on = (key == sel)
             if on:
                 self.d.rounded_rectangle([p(ix + 2), p(y + 2), p(ix + cw - 2), p(y + h - 2)],
-                                         radius=p(8), fill=SEG_SEL, outline=ACCENT,
+                                         radius=p(8), fill=self.pal["seg_sel"], outline=self.pal["accent"],
                                          width=max(1, p(1.6)))
             tw = self.d.textlength(label, font=fnt) / self.s
             tot = tw + (14.0 if sw is not None else 0.0)
             tx = ix + (cw - tot) / 2.0
             if sw is not None:
                 self.d.ellipse([p(tx), p(y + h / 2.0 - 4.5), p(tx + 9), p(y + h / 2.0 + 4.5)],
-                               fill=sw + (255,), outline=(0, 0, 0, 64))
+                               fill=sw + (255,), outline=self.pal["sw_border"])
                 tx += 14.0
             self.d.text((p(tx), p(y + h / 2.0)), label, font=fnt,
-                        fill=TXT if on else TXT2, anchor="lm")
+                        fill=self.pal["txt"] if on else self.pal["txt2"], anchor="lm")
             self.regions.append((key, p(ix), p(y), p(ix + cw), p(y + h)))
 
     def sblock(self, y, caption, items, sel, fnt=None, warn=None):
         p = self.px
         if caption:
-            self.d.text((p(20), p(y)), caption, font=self.f_label, fill=TXT)
+            self.d.text((p(20), p(y)), caption, font=self.f_label, fill=self.pal["txt"])
             if warn:
                 self.d.text((p(PANEL_W - 20), p(y + 1)), warn, font=self.f_small,
-                            fill=(196, 48, 48, 255), anchor="rt")
+                            fill=self.pal["warn"], anchor="rt")
             y += 18
         self.seg(20, y, PANEL_W - 40, 27, items, sel, fnt)
         return y + 33
@@ -117,8 +155,8 @@ class _PanelPainter:
         hw = (PANEL_W - 40 - gap) / 2.0
         lx = 20
         rx = 20 + hw + gap
-        self.d.text((p(lx), p(y)), cap_l, font=self.f_label, fill=TXT)
-        self.d.text((p(rx), p(y)), cap_r, font=self.f_label, fill=TXT)
+        self.d.text((p(lx), p(y)), cap_l, font=self.f_label, fill=self.pal["txt"])
+        self.d.text((p(rx), p(y)), cap_r, font=self.f_label, fill=self.pal["txt"])
         y += 18
         self.seg(lx, y, hw, 27, items_l, sel_l, fnt)
         self.seg(rx, y, hw, 27, items_r, sel_r, fnt)
@@ -128,8 +166,8 @@ class _PanelPainter:
         pw, ph = self.px(PANEL_W), self.px(height)
         img = Image.new("RGBA", (pw, ph), (0, 0, 0, 0))
         dd = ImageDraw.Draw(img)
-        dd.rounded_rectangle([0, 0, pw - 1, ph - 1], radius=self.px(16), fill=PANEL_BG,
-                             outline=PANEL_BORDER, width=max(1, self.px(1)))
+        dd.rounded_rectangle([0, 0, pw - 1, ph - 1], radius=self.px(16), fill=self.pal["panel_bg"],
+                             outline=self.pal["border"], width=max(1, self.px(1)))
         img.alpha_composite(self.canvas.crop((0, 0, pw, ph)))
         return pw, ph, premul_bgra(img.convert("RGBa")), self.regions
 
@@ -217,18 +255,18 @@ class Panel:
 
     def _draw(self):
         """(w, h, premultiplied BGRA, régiók) — a teljes panel kirajzolása."""
-        pt = _PanelPainter(getattr(self.app, "dpi", 1.0))
+        pt = _PanelPainter(getattr(self.app, "dpi", 1.0), dark=system_dark_theme())
         p = pt.px
         cfg = self.app.cfg
 
         # fejléc
         y = 7
-        pt.d.text((p(18), p(y + 17)), "Macskattintó", font=pt.f_title, fill=TXT, anchor="lm")
+        pt.d.text((p(18), p(y + 17)), "Macskattintó", font=pt.f_title, fill=pt.pal["txt"], anchor="lm")
         bx = PANEL_W - 18 - 26
         pt.d.rounded_rectangle([p(bx), p(y + 5), p(bx + 26), p(y + 31)],
-                               radius=p(8), fill=(228, 228, 224, 255))
-        pt.d.line([p(bx + 8), p(y + 13), p(bx + 18), p(y + 23)], fill=TXT2, width=max(1, p(1.7)))
-        pt.d.line([p(bx + 18), p(y + 13), p(bx + 8), p(y + 23)], fill=TXT2, width=max(1, p(1.7)))
+                               radius=p(8), fill=pt.pal["btn_bg"])
+        pt.d.line([p(bx + 8), p(y + 13), p(bx + 18), p(y + 23)], fill=pt.pal["txt2"], width=max(1, p(1.7)))
+        pt.d.line([p(bx + 18), p(y + 13), p(bx + 8), p(y + 23)], fill=pt.pal["txt2"], width=max(1, p(1.7)))
         pt.regions.append(("close", p(bx - 4), p(y + 1), p(bx + 30), p(y + 35)))
         y += 38 + 6
 
@@ -238,7 +276,7 @@ class Panel:
         h1 = 286 + (33 if show_corners else 0) + (33 if show_custom_btn else 0)
         pt.card(y, h1)
         ty = y + 8
-        ty = pt.trow(ty, "Megjelenítése", bool(cfg.get("visible")), "visible")
+        ty = pt.trow(ty, "Megjelenítés", bool(cfg.get("visible")), "visible")
         ty = pt.trow(ty, "Rendszerkurzor elrejtése", bool(cfg.get("hide_pointer")), "hide_pointer")
         ty = pt.trow(ty, "Elrejtés képernyőképről", bool(cfg.get("hide_capture")), "hide_capture")
         ty = pt.trow(ty, "Csökkentett mozgás", bool(cfg.get("reduce_motion")), "reduce_motion")
@@ -321,15 +359,15 @@ class Panel:
 
         # lábléc: Kilépés + súgó
         pt.d.rounded_rectangle([p(20), p(y), p(20 + 88), p(y + 29)],
-                               radius=p(8), fill=(229, 229, 225, 255))
+                               radius=p(8), fill=pt.pal["quit_bg"])
         pt.d.text((p(20 + 44), p(y + 14.5)), "Kilépés",
-                  font=pt.f_label, fill=(176, 44, 44, 255), anchor="mm")
+                  font=pt.f_label, fill=pt.pal["danger"], anchor="mm")
         pt.regions.append(("quit", p(16), p(y - 2), p(20 + 92), p(y + 31)))
         gh_txt = "github.com/farkasszte/macskattinto"
         gh_w = pt.d.textlength(gh_txt, font=pt.f_small) / pt.s
         gh_x1 = PANEL_W - 20
         gh_x0 = gh_x1 - gh_w
-        gh_col = (46, 102, 184, 255)
+        gh_col = pt.pal["link"]
         pt.d.text((p(gh_x1), p(y + 14.5)), gh_txt,
                   font=pt.f_small, fill=gh_col, anchor="rm")
         pt.d.line([(p(gh_x0), p(y + 21)), (p(gh_x1), p(y + 21))],

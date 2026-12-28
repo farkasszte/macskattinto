@@ -66,13 +66,16 @@ class TestMacskattintoCore(unittest.TestCase):
         self.assertEqual(b.anim, "spin_and_fall")
         self.assertAlmostEqual(b.anim_dur, 3.6 / brain.SPIN_SPEED, places=4)
 
-    def test_roll_faces_down(self):
+    def test_roll_faces_down_and_up(self):
         b = brain.Brain(self.sp, 0.0, 500, 500, 500, 500)
         b.dir = 0  # right
-        b.tick(0.02, 0.02, 500, 500, [("wheel", 120)], self.mk.pop)
+        b.tick(0.02, 0.02, 500, 500, [("wheel", -120)], self.mk.pop)
         self.assertEqual(b.state, "roll")
         self.assertEqual(b.anim, "roll")
         self.assertEqual(b.dir, self.sp.dirs.index("down"))
+        b.tick(0.04, 0.02, 500, 500, [("wheel", 120)], self.mk.pop)
+        self.assertEqual(b.state, "roll")
+        self.assertEqual(b.dir, self.sp.dirs.index("up"))
 
     def test_drag_mode_sit(self):
         b = brain.Brain(self.sp, 0.0, 500, 500, 500, 500)
@@ -393,6 +396,39 @@ class TestMacskattintoCore(unittest.TestCase):
         with patch.object(appmod.webbrowser, "open") as wb:
             a.panel_action("github")
         wb.assert_called_once_with(f"https://github.com/{config.GITHUB_REPO}")
+
+    def test_panel_dark_theme_renders(self):
+        class FakeApp:
+            dpi = 1.0
+            _hotkey_ok = True
+            _picking_spot = False
+            cfg = dict(config.DEFAULT_CONFIG)
+
+            class sprites:
+                @staticmethod
+                def pets_info():
+                    return [(f"p{i}", f"Pet{i} macska", (120, 120, 120)) for i in range(6)]
+
+        with patch.object(panel, "system_dark_theme", return_value=True):
+            w, h, data, regs = panel.Panel(FakeApp())._draw()
+        self.assertEqual(w, panel.PANEL_W)
+        self.assertEqual(len(data), w * h * 4)
+        self.assertEqual(len([r for r in regs if r[0].startswith("pet:")]), 6)
+
+    def test_sprites_roll_fallback_to_down_up(self):
+        with tempfile.TemporaryDirectory() as td:
+            os.makedirs(os.path.join(td, "down"))
+            os.makedirs(os.path.join(td, "up"))
+            from PIL import Image
+            Image.new("RGBA", (174 * 2, 194), (255, 0, 0, 255)).save(os.path.join(td, "down", "roll.webp"))
+            Image.new("RGBA", (174 * 2, 194), (0, 255, 0, 255)).save(os.path.join(td, "up", "roll.webp"))
+            sp = object.__new__(sprites.Sprites)
+            sp.frames_dir = td
+            sp._strips = sprites.OrderedDict()
+            im_left = sp._strip("left", "roll")
+            im_up_r = sp._strip("up_right", "roll")
+            self.assertEqual(im_left.getpixel((10, 10))[0], 255)
+            self.assertEqual(im_up_r.getpixel((10, 10))[1], 255)
 
     def test_reduce_motion_blocks_spin_roll_purr(self):
         b = brain.Brain(self.sp, 0.0, 500, 500, 500, 500)

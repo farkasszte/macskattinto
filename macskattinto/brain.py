@@ -385,14 +385,21 @@ class Brain:
         if scrolling and self.state not in ("roll", "spin"):
             self.state = "roll"
             self.sleep_t0 = None
-            if "down" in self.sprites.dirs:
-                self.dir = self.sprites.dirs.index("down")   # görgetésnél mindig szembe fordul
+            want_d = "up" if self.roll_dir > 0 else "down"
+            if want_d in self.sprites.dirs:
+                self.dir = self.sprites.dirs.index(want_d)
+            elif "down" in self.sprites.dirs:
+                self.dir = self.sprites.dirs.index("down")
             self.play("roll", now)
             self.roll_t = 0.0
             self.roll_v = 0.0
             self.roll_sum = 0.0
         if self.state != "roll":
             return False
+        if scrolling:
+            want_d = "up" if self.roll_dir > 0 else "down"
+            if want_d in self.sprites.dirs:
+                self.dir = self.sprites.dirs.index(want_d)
         if (not scrolling) and abs(self.roll_v) < 1e-6:
             # a görgetés véget ért, mielőtt a fordulat elindult volna → ne ragadjon roll-ban
             self.set_idle(now, px, py)

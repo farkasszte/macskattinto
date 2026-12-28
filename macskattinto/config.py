@@ -12,7 +12,7 @@ APP_ENTRY = os.path.join(HERE, "app.py")
 ASSETS = os.path.join(_BUNDLE, "assets")
 PETS = os.path.join(HERE, "pets")          # kisállat-csomagok (pack.json + <irány>/<anim>.webp)
 
-APP_VERSION = "1.1.1"
+APP_VERSION = "1.2.0"
 GITHUB_REPO = "farkasszte/macskattinto"
 
 DEFAULT_CONFIG = {
@@ -200,6 +200,17 @@ def autostart_enabled():
                 except FileNotFoundError:
                     pass
         return False
+    except OSError:
+        return False
+
+
+def system_dark_theme():
+    """True, ha a Windows alkalmazás-témája sötét mód (AppsUseLightTheme == 0)."""
+    try:
+        key_path = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as k:
+            val, _t = winreg.QueryValueEx(k, "AppsUseLightTheme")
+            return val == 0
     except OSError:
         return False
 

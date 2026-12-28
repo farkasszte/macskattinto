@@ -1,5 +1,5 @@
 #define MyAppName "Macskattintó"
-#define MyAppVersion "1.1.1"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "farkasszte"
 #define MyAppURL "https://github.com/farkasszte/macskattinto"
 #define MyAppExeName "Macskattinto.exe"
@@ -49,6 +49,7 @@ Source: "..\dist\pets\calico\*"; DestDir: "{app}\pets\calico"; Flags: ignorevers
 Source: "..\dist\pets\siamese\*"; DestDir: "{app}\pets\siamese"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\dist\pets\tuxedo\*"; DestDir: "{app}\pets\tuxedo"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\dist\pets\silver\*"; DestDir: "{app}\pets\silver"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\dist\pets\white\*"; DestDir: "{app}\pets\white"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
