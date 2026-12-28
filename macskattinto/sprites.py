@@ -3,7 +3,7 @@
 import json
 import os
 from collections import OrderedDict
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from . import config
 from .win32 import system_arrow
@@ -12,6 +12,76 @@ STRIP_CACHE = 8           # egyszerre megőrzött csík (irány, animáció) –
 FRAME_CACHE = 128         # egyszerre megőrzött kész frame (premultiplied BGRA)
 MARKER_CACHE = 64         # jelölő-frame-ek (pop-animáció méretek/alfa)
 MARKER_FALLBACK_SIZE = 24.0   # ha nincs megadva a jelölő mérete (logikai px)
+
+
+def _make_toy_marker(kind):
+    """Játékos kurzor-jelölők (laser, yarn, fish) procedurálisan rajzolva, sima élekkel."""
+    import math
+    from PIL import ImageFilter
+    s = 64
+    ss = 4
+    w = s * ss
+    c = w / 2.0
+    if kind == "laser":
+        # Lágy radiális lézer-fény (nem gyűrűs céltábla)
+        small = Image.new("RGBA", (s, s), (0, 0, 0, 0))
+        px = small.load()
+        sc = s / 2.0
+        for y in range(s):
+            for x in range(s):
+                r = math.hypot(x + 0.5 - sc, y + 0.5 - sc) / (s * 0.46)
+                if r >= 1.0:
+                    continue
+                if r < 0.24:
+                    px[x, y] = (255, 240, 236, 255)
+                elif r < 0.42:
+                    t = (r - 0.24) / 0.18
+                    px[x, y] = (255, int(240 - 205 * t), int(236 - 205 * t), 255)
+                else:
+                    t = 1.0 - (r - 0.42) / 0.58
+                    px[x, y] = (255, 32, 32, int(235 * (t ** 2.1)))
+        return small.convert("RGBa")
+    big = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+    d = ImageDraw.Draw(big)
+    if kind == "yarn":
+        r = 21 * ss
+        ro = r + 3.5 * ss
+        d.ellipse([c - ro, c - ro, c + ro, c + ro], fill=(255, 255, 255, 255))
+        # fonalgombolyag belső réteg, körre maszkolva hogy az ívek ne lógjanak ki a fehér szélre
+        ball = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+        bd = ImageDraw.Draw(ball)
+        bd.ellipse([c - r, c - r, c + r, c + r], fill=(230, 82, 92, 255))
+        dark = (168, 42, 52, 255)
+        light = (250, 146, 152, 255)
+        bd.arc([c - 22 * ss, c - 14 * ss, c + 18 * ss, c + 26 * ss], 180, 355, fill=dark, width=3 * ss)
+        bd.arc([c - 26 * ss, c - 22 * ss, c + 14 * ss, c + 18 * ss], 20, 175, fill=dark, width=3 * ss)
+        bd.arc([c - 10 * ss, c - 24 * ss, c + 28 * ss, c + 16 * ss], 110, 260, fill=light, width=2 * ss)
+        bd.arc([c - 24 * ss, c - 8 * ss, c + 24 * ss, c + 24 * ss], 195, 330, fill=light, width=2 * ss)
+        mask = Image.new("L", (w, w), 0)
+        ImageDraw.Draw(mask).ellipse([c - r, c - r, c + r, c + r], fill=255)
+        big.paste(ball, (0, 0), mask)
+        d.line([(c + 15 * ss, c + 14 * ss), (c + 23 * ss, c + 22 * ss), (c + 28 * ss, c + 17 * ss)],
+               fill=dark, width=3 * ss, joint="curve")
+    elif kind == "fish":
+        # halacska előbb átlátszó rétegre, aztán lekerekített fehér matrica-körvonal alá
+        fg = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+        fd = ImageDraw.Draw(fg)
+        body = [12 * ss, 17 * ss, 46 * ss, 47 * ss]
+        tail = [(41 * ss, 32 * ss), (55 * ss, 20 * ss), (55 * ss, 44 * ss)]
+        fin = [(27 * ss, 19 * ss), (36 * ss, 11 * ss), (40 * ss, 21 * ss)]
+        fd.polygon(tail, fill=(246, 152, 66, 255))
+        fd.polygon(fin, fill=(246, 152, 66, 255))
+        fd.ellipse(body, fill=(84, 174, 232, 255))
+        fd.arc([24 * ss, 21 * ss, 34 * ss, 43 * ss], 100, 260, fill=(46, 118, 176, 255), width=2 * ss)
+        fd.ellipse([18 * ss, 25 * ss, 24 * ss, 31 * ss], fill=(26, 26, 30, 255))
+        fd.ellipse([19.5 * ss, 26 * ss, 21.5 * ss, 28 * ss], fill=(255, 255, 255, 255))
+        # sima fehér matrica-körvonal (MaxFilter a nagyításon → nincs hegyes tüske!)
+        alpha = fg.getchannel("A").filter(ImageFilter.MaxFilter(25))
+        alpha = alpha.filter(ImageFilter.GaussianBlur(1.5)).point(lambda a: 255 if a > 90 else 0)
+        outline = Image.new("RGBA", (w, w), (255, 255, 255, 255))
+        big.paste(outline, (0, 0), alpha)
+        big.alpha_composite(fg)
+    return big.resize((s, s), Image.LANCZOS).convert("RGBa")
 
 
 def premul_bgra(im):
@@ -87,10 +157,16 @@ class Sprites:
                           "hotspot": list(arrow_hs)}
         if "paw" not in self.markers:
             self.markers["paw"] = self.markers["dot"]
+        for toy in ("laser", "yarn", "fish"):
+            if toy not in self.markers:
+                self.markers[toy] = _make_toy_marker(toy)
         self.marker_meta = {
             "paw": {"size": 26.0},
             "dot": {"size": 12.0},
             "arrow": arrow_meta,
+            "laser": {"size": 20.0},
+            "yarn": {"size": 26.0},
+            "fish": {"size": 30.0, "hotspot": [0.16, 0.45]},
         }
 
     @staticmethod

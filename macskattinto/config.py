@@ -18,10 +18,21 @@ DEFAULT_CONFIG = {
     "marker_always": False, # jelölő állandóan a kurzornál (csak rejtett nyílnál)
     "pet": "black",         # a kisállat-csomag id-ja (pets/<id>/)
     "hotkey": "Ctrl+Alt+C", # megjelenít/elrejt gyorsbillentyű (HOTKEYS lista)
+    "hide_capture": False,  # elrejtés képernyőkép / képernyőmegosztás elől (WDA_EXCLUDEFROMCAPTURE)
+    "drag_mode": "stretch", # húzáskor: "stretch" (nyújtózkodás) vagy "sit" (üljön és várjon)
+    "rest_corner": False,   # sarokban pihenés mód (követés helyett a sarokban marad)
 }
 
 SIZES = [0.75, 1.0, 1.25, 1.5]
-MARKERS = [("paw", "Mancslenyomat"), ("dot", "Pont"), ("arrow", "Nyílkurzor")]
+MARKERS = [
+    ("paw", "Mancs"),
+    ("dot", "Pont"),
+    ("arrow", "Nyíl"),
+    ("laser", "Lézer"),
+    ("yarn", "Gombolyag"),
+    ("fish", "Halacska"),
+]
+DRAG_MODES = [("stretch", "Nyújtózkodás"), ("sit", "Üljön és várjon")]
 HOTKEYS = [("Ctrl+Alt+C", 0x0002 | 0x0001, ord("C")),
            ("Alt+Shift+C", 0x0001 | 0x0004, ord("C")),
            ("Ctrl+Alt+Shift+C", 0x0002 | 0x0001 | 0x0004, ord("C")),

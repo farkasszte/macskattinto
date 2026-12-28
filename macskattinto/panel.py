@@ -4,7 +4,7 @@ import ctypes
 import os
 from PIL import Image, ImageDraw, ImageFont
 
-from .config import HOTKEYS, MARKERS, SIZES, autostart_enabled
+from .config import DRAG_MODES, HOTKEYS, MARKERS, SIZES, autostart_enabled
 from .sprites import premul_bgra
 from .win32 import MONITORINFOEXW, POINT, LayeredWindow, user32
 
@@ -141,6 +141,7 @@ class Panel:
             self.win.hide()
         self.render()
         self.place()
+        self.win.set_exclude_capture(bool(self.app.cfg.get("hide_capture")))
         self.win.show()
         self.app._raise()          # azonnal a helyére: panel alul, macska fölötte
 
@@ -207,22 +208,31 @@ class Panel:
         y += 42 + 8
 
         # 1. kártya: macska
-        pt.card(y, 94)
+        h1 = 233
+        pt.card(y, h1)
         ty = y + 10
         ty = pt.trow(ty, "Megjelenítése", bool(cfg.get("visible")), "visible")
         ty = pt.trow(ty, "Rendszerkurzor elrejtése", bool(cfg.get("hide_pointer")), "hide_pointer")
-        y += 94 + 8
+        ty = pt.trow(ty, "Elrejtés képernyőképről", bool(cfg.get("hide_capture")), "hide_capture")
+        ty = pt.trow(ty, "Sarokban pihenés", bool(cfg.get("rest_corner")), "rest_corner")
+        pt.sblock(ty, "Húzáskor",
+                  [("drag_mode:" + k, lab, None) for k, lab in DRAG_MODES],
+                  "drag_mode:" + cfg.get("drag_mode", "stretch"))
+        y += h1 + 8
 
-        # 2. kártya: jelölő
-        pt.card(y, 130)
+        # 2. kártya: jelölő (3-as sorokban, hogy kényelmesen elférjen mind a 6 típus)
+        m_rows = [MARKERS[i:i + 3] for i in range(0, len(MARKERS), 3)]
+        h2 = 12 + 59 * 2 + 38 * (len(m_rows) - 1)
+        pt.card(y, h2)
         sy = y + 10
-        sy = pt.sblock(sy, "Jelölő típusa",
-                       [("marker:" + k, lab, None) for k, lab in MARKERS],
-                       "marker:" + cfg.get("marker", "paw"))
+        for ri, chunk in enumerate(m_rows):
+            sy = pt.sblock(sy, "Jelölő típusa" if ri == 0 else "",
+                           [("marker:" + k, lab, None) for k, lab in chunk],
+                           "marker:" + cfg.get("marker", "paw"))
         sy = pt.sblock(sy, "Mikor látszódjon",
                        [("always:1", "Mindig", None), ("always:0", "Kattintáskor", None)],
                        "always:1" if cfg.get("marker_always") else "always:0")
-        y += 130 + 8
+        y += h2 + 8
 
         # 3. kártya: megjelenés (a kisállat-sor 4-esével tördel, ha sok csomag van)
         pets = self.app.sprites.pets_info()

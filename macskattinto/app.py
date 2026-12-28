@@ -71,6 +71,7 @@ from .win32 import (
     monitor_dpi_scale,
     monitor_handle,
     monitor_refresh,
+    monitor_work_area,
     restore_cursors,
     shell32,
     single_instance,
@@ -121,12 +122,15 @@ class App:
 
         self.brain = Brain(self.sprites, now, px, py, px, py)
         self.brain.s = self.k / 2.0
+        self.brain.drag_mode = self.cfg.get("drag_mode", "stretch")
         self.marker = Marker(now)
         self.marker.pop(now - 5, px, py)   # alapból ne villogjon
         self.marker_pinned = (bool(self.cfg.get("hide_pointer"))
                               and bool(self.cfg.get("marker_always"))
-                              and bool(self.cfg.get("visible")))
+                              and bool(self.cfg.get("visible"))
+                              and not bool(self.cfg.get("rest_corner")))
         self.panel = Panel(self)
+        self.apply_capture()
 
         self.last_frame_key = None
         self.last_marker_key = None
@@ -295,6 +299,7 @@ class App:
         user32.AppendMenuW(menu, MF_STRING, 5, "Beállítások…")
         chk = MF_CHECKED if self.cfg["visible"] else MF_UNCHECKED
         user32.AppendMenuW(menu, MF_STRING | chk, 1, "Macska megjelenítése")
+        user32.AppendMenuW(menu, MF_STRING, 2, "Nyávogás")
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         user32.AppendMenuW(menu, MF_STRING, 99, "Kilépés")
         pt = POINT()
@@ -308,6 +313,8 @@ class App:
             self.panel.open()
         elif cmd == 1:
             self.toggle_visible()
+        elif cmd == 2:
+            self.brain.trigger_meow(self._now())
         elif cmd == 99:
             self.quit()
 
@@ -354,6 +361,37 @@ class App:
         except OSError:
             pass
 
+    def apply_capture(self):
+        """Képernyőkép / képernyőmegosztás elől elrejtés alkalmazása minden ablakra."""
+        hide = bool(self.cfg.get("hide_capture"))
+        for w in (self.cat_win, self.marker_win, getattr(self.panel, "win", None)):
+            if w is not None:
+                w.set_exclude_capture(hide)
+
+    def set_hide_capture(self, on):
+        self.cfg["hide_capture"] = bool(on)
+        self.apply_capture()
+        config.save_config(self.cfg)
+
+    def set_rest_corner(self, on):
+        self.cfg["rest_corner"] = bool(on)
+        self.apply_pointer()
+        config.save_config(self.cfg)
+
+    def set_drag_mode(self, mode):
+        if mode not in ("stretch", "sit"):
+            mode = "stretch"
+        self.cfg["drag_mode"] = mode
+        self.brain.drag_mode = mode
+        config.save_config(self.cfg)
+
+    def _corner_anchor(self, px, py):
+        """Sarokban pihenés célpontja: a monitor munkaterületének jobb alsó sarka."""
+        _l, _t, right, bottom = monitor_work_area(px, py)
+        pad_x = max(56.0, 62.0 * self.k)
+        pad_y = max(24.0, 26.0 * self.k)
+        return float(right - pad_x), float(bottom - pad_y)
+
     def set_hotkey(self, name):
         self.cfg["hotkey"] = name
         self._apply_hotkey()
@@ -372,6 +410,12 @@ class App:
             self.toggle_visible()
         elif kind == "hide_pointer":
             self.set_hide_pointer(not self.cfg.get("hide_pointer"))
+        elif kind == "hide_capture":
+            self.set_hide_capture(not self.cfg.get("hide_capture"))
+        elif kind == "rest_corner":
+            self.set_rest_corner(not self.cfg.get("rest_corner"))
+        elif kind == "drag_mode":
+            self.set_drag_mode(arg)
         elif kind == "marker":
             self.set_marker(arg)
         elif kind == "always":
@@ -403,7 +447,9 @@ class App:
 
     def apply_pointer(self):
         """A rendszerkurzor rejtése és a mancslenyomat-állandósítás beállítása."""
-        hide = bool(self.cfg.get("hide_pointer")) and bool(self.cfg.get("visible"))
+        hide = (bool(self.cfg.get("hide_pointer"))
+                and bool(self.cfg.get("visible"))
+                and not bool(self.cfg.get("rest_corner")))
         self.marker_pinned = hide and bool(self.cfg.get("marker_always"))
         hide_system_cursor(hide)
 
@@ -532,7 +578,8 @@ class App:
         events = list(self.events)
         self.events.clear()
         self._close_panel_if_outside(events)
-        self.brain.tick(now, dt, px, py, events, self.marker.pop)
+        tx, ty = self._corner_anchor(px, py) if self.cfg.get("rest_corner") else (px, py)
+        self.brain.tick(now, dt, tx, ty, events, self.marker.pop)
         self._sync_button_state(now)
         self._cat_moving = bool(self.cfg["visible"]) and self.brain.anim in ("walk", "run")
         self._sync_monitor(now, px, py)

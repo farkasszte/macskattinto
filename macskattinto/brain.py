@@ -33,6 +33,17 @@ SHAKE_FLIPS = 3
 SHAKE_WINDOW = 0.55
 SHAKE_MIN_TRAVEL = 130.0
 SPIN_COOLDOWN = 4.0
+CIRCLE_WINDOW = 1.25      # s: körözés-ablak a macska körül
+CIRCLE_MIN_ANGLE = 1.85 * 2.0 * math.pi   # majdnem 2 teljes kör → szédülés
+CIRCLE_MIN_R = 22.0
+CIRCLE_MAX_R = 260.0
+PET_DIST = 58.0           # px: simogatás távolsága a macska középpontjától
+PET_WINDOW = 0.75         # s: simogatás időablaka
+PET_MIN_TRAVEL = 28.0
+PET_MAX_TRAVEL = 190.0
+PET_COOLDOWN = 6.0
+SLEEP_MEOW_AFTER = 12.0   # s: ennyi alvás után ébredéskor nyávog egyet
+MEOW_COOLDOWN = 20.0
 
 SWAT_ANIMS = {1: "left_paw", 2: "right_paw", 4: "both_paws"}
 
@@ -75,7 +86,13 @@ class Brain:
         self.ptr_until = now
         self.ptr_ref = (now, float(px), float(py))
         self.path = deque()
+        self.circle_pts = deque()
         self.last_spin = -99.0
+        self.last_purr = -99.0
+        self.last_meow = -99.0
+        self.sleep_t0 = None
+        self._pending_wake_meow = False
+        self.drag_mode = "stretch"   # "stretch" (nyújtózkodás) vagy "sit" (üljön és várjon)
         self.press = None        # Press | None
         self.button_down = 0     # lenyomott gombok bitmask (1=bal, 2=jobb, 4=közép)
         self.scroll_d = 0.0      # az aktuális tick wheel-deltája
@@ -123,6 +140,10 @@ class Brain:
 
     def _wake(self, now):
         """Felkelés alvásból/lefekvésből: a klip a WAKE_TIME alatt lejátszva (pár tized mp)."""
+        if (self.sleep_t0 is not None and now - self.sleep_t0 >= SLEEP_MEOW_AFTER
+                and now - self.last_meow >= MEOW_COOLDOWN and self._has_anim("meow")):
+            self._pending_wake_meow = True
+        self.sleep_t0 = None
         dur = self.sprites.anim("wake_up")["duration_ms"] / 1000.0
         self.state = "wake"
         self.play("wake_up", now, speed=max(1.0, dur / WAKE_TIME))
@@ -162,7 +183,94 @@ class Brain:
             self.ptr_ref = (now, px, py)
         while self.path and now - self.path[0][0] > SHAKE_WINDOW:
             self.path.popleft()
+        if moved > 1.5:
+            self.circle_pts.append((now, px, py))
+        while self.circle_pts and now - self.circle_pts[0][0] > CIRCLE_WINDOW:
+            self.circle_pts.popleft()
         return moved
+
+    def _has_anim(self, name):
+        return name in getattr(self.sprites, "animations", {})
+
+    def trigger_meow(self, now):
+        """Nyávogás animáció indítása (ha a csomag tartalmazza)."""
+        if not self._has_anim("meow"):
+            return False
+        self.state = "meow"
+        self.play("meow", now)
+        self.last_meow = now
+        self.last_activity = now
+        return True
+
+    def try_pet(self, now, px, py):
+        """Lassú, gyengéd oda-vissza mozgatás a macskán → dorombolás (purr_and_turn)."""
+        if self.state not in ("idle", "sit") or not self._has_anim("purr_and_turn"):
+            return False
+        if now - self.last_purr < PET_COOLDOWN:
+            return False
+        if math.hypot(px - self.x, py - self.y) > PET_DIST:
+            return False
+        pts = [(t, x, y) for (t, x, y) in self.circle_pts if now - t <= PET_WINDOW]
+        if len(pts) < 4:
+            return False
+        flips = 0
+        travel = 0.0
+        sx = 0
+        for i in range(1, len(pts)):
+            dx = pts[i][1] - pts[i - 1][1]
+            dy = pts[i][2] - pts[i - 1][2]
+            travel += math.hypot(dx, dy)
+            if abs(dx) >= 3.0:
+                s = 1 if dx > 0 else -1
+                if sx and s != sx:
+                    flips += 1
+                sx = s
+        if flips >= 2 and PET_MIN_TRAVEL <= travel <= PET_MAX_TRAVEL:
+            self.last_purr = now
+            self.state = "purr"
+            self.play("purr_and_turn", now)
+            self.circle_pts.clear()
+            self.last_activity = now
+            return True
+        return False
+
+    def try_circle(self, now):
+        """Közel 2 teljes kör a macska körül → megszédülés (spin_and_fall)."""
+        if self.state not in ("idle", "walk", "run", "sit", "sleep"):
+            return False
+        if now - self.last_spin < SPIN_COOLDOWN:
+            return False
+        pts = self.circle_pts
+        if len(pts) < 10:
+            return False
+        # A pálya súlypontja körül mérünk (nem a mozgó self.x/self.y körül), hogy követés
+        # közben is felismerje a körözést — elég, ha a macska a kör közelében van.
+        cx = sum(x for _t, x, _y in pts) / float(len(pts))
+        cy = sum(y for _t, _x, y in pts) / float(len(pts))
+        if math.hypot(self.x - cx, self.y - cy) > 140.0:
+            return False
+        ang_sum = 0.0
+        prev = None
+        for _t, x, y in pts:
+            vx, vy = x - cx, y - cy
+            r = math.hypot(vx, vy)
+            if r < CIRCLE_MIN_R or r > CIRCLE_MAX_R:
+                prev = None
+                continue
+            if prev is not None:
+                px0, py0 = prev
+                cross = px0 * vy - py0 * vx
+                dot = px0 * vx + py0 * vy
+                ang_sum += math.atan2(cross, dot)
+            prev = (vx, vy)
+        if abs(ang_sum) >= CIRCLE_MIN_ANGLE:
+            self.last_spin = now
+            self.state = "spin"
+            self.play("spin_and_fall", now)
+            self.path.clear()
+            self.circle_pts.clear()
+            return True
+        return False
 
     def try_shake(self, now, px, py):
         if self.state not in ("idle", "walk", "run", "sit", "sleep"):
@@ -290,15 +398,30 @@ class Brain:
         return True
 
     def _step_stretch(self, now, dt, px, py):
-        """Húzás-állapot (a macska a kurzorhoz ragad és nyújtózik). True = tick lezárult."""
+        """Húzás-állapot: 'stretch' (kurzorhoz ragadva nyújtózik) vagy 'sit' (helyben ül és vár)."""
         p = self.press
         if (p is not None and p.dragged and self.button_down != 0
-                and self.state not in ("spin", "roll", "stretch")):
-            self.state = "stretch"
-            self.play("stretch", now, speed=STRETCH_SPEED)
-            self.anim_loop = True
-            self.x, self.y = float(px), float(py)
+                and self.state not in ("spin", "roll", "stretch", "drag_sit")):
+            if self.drag_mode == "sit":
+                self.state = "drag_sit"
+                self.play("sit", now)
+            else:
+                self.state = "stretch"
+                self.play("stretch", now, speed=STRETCH_SPEED)
+                self.anim_loop = True
+                self.x, self.y = float(px), float(py)
             self.last_activity = now
+        if self.state == "drag_sit":
+            if self.button_down != 0 and p is not None and p.dragged:
+                dx, dy = px - self.x, py - self.y
+                d = math.hypot(dx, dy)
+                if d > 8.0:
+                    self._update_dir(dx / d, dy / d, dt)
+                self.last_activity = now
+                self.idle_ref = (px, py)
+                return True
+            self.set_idle(now, px, py)
+            return False
         if self.state != "stretch":
             return False
         if self.button_down != 0 and p is not None and p.dragged:
@@ -379,6 +502,8 @@ class Brain:
 
         if self.try_shake(now, px, py):
             return
+        if self.try_circle(now):
+            return
 
         self._update_press(now, px, py)
         if self._step_roll(now, dt, px, py):
@@ -391,16 +516,26 @@ class Brain:
                 self.set_idle(now, px, py)
             return
 
-        if self.state in ("swat", "wake"):
+        if self.state in ("swat", "wake", "purr", "meow"):
             if not self.anim_done(now):
                 return
+            was_wake = self.state == "wake"
             self.set_idle(now, px, py)
+            if was_wake and self._pending_wake_meow:
+                self._pending_wake_meow = False
+                if math.hypot(px - self.x, py - self.y) < 120.0:
+                    self.trigger_meow(now)
+                    return
         elif self.state == "lie":
             if self.idle_ref and math.hypot(px - self.idle_ref[0], py - self.idle_ref[1]) > WAKE_MOVE:
                 self._wake(now)
             elif self.anim_done(now):
                 self.state = "sleep"
+                self.sleep_t0 = now
                 self.play("sleep", now)
+            return
+
+        if self.try_pet(now, px, py):
             return
 
         dist = math.hypot(px - self.x, py - self.y)

@@ -77,6 +77,8 @@ TPM_RIGHTBUTTON = 0x0002
 TPM_NONOTIFY = 0x0080
 SPI_SETCURSORS = 0x0057
 OCR_NORMAL = 32512
+WDA_NONE = 0x00000000
+WDA_EXCLUDEFROMCAPTURE = 0x00000011
 VK_LBUTTON = 0x01
 VK_RBUTTON = 0x02
 VK_MBUTTON = 0x04
@@ -236,6 +238,9 @@ def _setup_prototypes():
     user32.GetIconInfo.restype = wintypes.BOOL
     user32.DestroyWindow.argtypes = [wintypes.HWND]
     user32.DestroyWindow.restype = wintypes.BOOL
+    if hasattr(user32, "SetWindowDisplayAffinity"):
+        user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user32.SetWindowDisplayAffinity.restype = wintypes.BOOL
     gdi32.GetObjectW.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p]
     gdi32.GetObjectW.restype = ctypes.c_int
     gdi32.GetDIBits.argtypes = [wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
@@ -332,6 +337,21 @@ def monitor_handle(x, y):
         return user32.MonitorFromPoint(POINT(int(x), int(y)), 2) or None
     except Exception:
         return None
+
+
+def monitor_work_area(x, y):
+    """A pont alatti monitor munkaterülete (left, top, right, bottom); fallback: 1920x1080."""
+    try:
+        hm = monitor_handle(x, y)
+        if hm:
+            mi = MONITORINFOEXW()
+            mi.cbSize = ctypes.sizeof(mi)
+            if user32.GetMonitorInfoW(hm, ctypes.byref(mi)):
+                r = mi.rcWork
+                return int(r.left), int(r.top), int(r.right), int(r.bottom)
+    except Exception:
+        pass
+    return 0, 0, 1920, 1080
 
 
 def monitor_dpi_scale(x, y):
@@ -554,6 +574,16 @@ class LayeredWindow:
         if self.hwnd and self.visible:
             user32.ShowWindow(self.hwnd, SW_HIDE)
             self.visible = False
+
+    def set_exclude_capture(self, exclude):
+        """Windows 10/11: elrejtés képernyőkép és képernyőmegosztás elől (WDA_EXCLUDEFROMCAPTURE)."""
+        if self.hwnd and hasattr(user32, "SetWindowDisplayAffinity"):
+            try:
+                user32.SetWindowDisplayAffinity(
+                    self.hwnd, WDA_EXCLUDEFROMCAPTURE if exclude else WDA_NONE
+                )
+            except Exception:
+                pass
 
     def destroy(self):
         """Az ablak és a hozzá tartozó GDI-készletek elengedése (kilépésnél)."""
