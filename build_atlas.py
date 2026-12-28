@@ -27,9 +27,9 @@ PETS = os.path.join(HERE, "pets")           # kisállat-csomagok
 
 # (id, név, forrás-könyvtár a research/ alatt, swatch szín a panelhez, mancs színe)
 PETS_DEF = [
-    ("black",  "Fekete macska", "dirs",        (28, 28, 30),    (24, 24, 26)),
-    ("orange", "Vörös macska",  "dirs_orange", (238, 142, 53),  (238, 142, 53)),
-    ("grey",   "Szürke macska", "dirs_orange", (150, 150, 153), (150, 150, 153)),
+    ("black",  "O Fekete macska", "dirs",        (28, 28, 30),    (24, 24, 26)),
+    ("orange", "O Vörös macska",  "dirs_orange", (238, 142, 53),  (238, 142, 53)),
+    ("grey",   "O Szürke macska", "dirs_orange", (150, 150, 153), (150, 150, 153)),
 ]
 GREY_SAT = 0.12                 # a szürke macska szaturációja (a vörösből)
 DESAT = {"grey"}
@@ -246,7 +246,7 @@ def build_all():
     os.makedirs(OUT, exist_ok=True)
     total = 0
     for idx, (pid, pname, srcname, swatch, paw_fill) in enumerate(PETS_DEF):
-        pack, n = build_pet(pid, pname, srcname, swatch, paw_fill, idx)
+        pack, n = build_pet(pid, pname, srcname, swatch, paw_fill, 10 + idx)
         total += n
         print("  pets/%s: %s (%d anim × %d irány)" % (pid, pname, len(pack["animations"]), len(pack["dirs"])))
     build_dot()

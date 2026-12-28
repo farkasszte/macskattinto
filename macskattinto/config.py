@@ -5,9 +5,11 @@ import os
 import sys
 import winreg
 
-HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_FROZEN = bool(getattr(sys, "frozen", False))
+HERE = os.path.dirname(os.path.abspath(sys.executable)) if _FROZEN else os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_BUNDLE = getattr(sys, "_MEIPASS", HERE)
 APP_ENTRY = os.path.join(HERE, "app.py")
-ASSETS = os.path.join(HERE, "assets")
+ASSETS = os.path.join(_BUNDLE, "assets")
 PETS = os.path.join(HERE, "pets")          # kisállat-csomagok (pack.json + <irány>/<anim>.webp)
 
 DEFAULT_CONFIG = {
@@ -16,11 +18,12 @@ DEFAULT_CONFIG = {
     "hide_pointer": True,   # a rendszer nyílkurzorja rejtve (a macska van helyette)
     "marker": "paw",        # jelölő: "paw" (mancs), "dot" (pont), "arrow" (nyílkurzor)
     "marker_always": False, # jelölő állandóan a kurzornál (csak rejtett nyílnál)
-    "pet": "black",         # a kisállat-csomag id-ja (pets/<id>/)
+    "pet": "blender",       # a kisállat-csomag id-ja (pets/<id>/)
     "hotkey": "Ctrl+Alt+C", # megjelenít/elrejt gyorsbillentyű (HOTKEYS lista)
     "hide_capture": False,  # elrejtés képernyőkép / képernyőmegosztás elől (WDA_EXCLUDEFROMCAPTURE)
     "drag_mode": "stretch", # húzáskor: "stretch" (nyújtózkodás) vagy "sit" (üljön és várjon)
     "rest_corner": False,   # sarokban pihenés mód (követés helyett a sarokban marad)
+    "rest_pos": "br",       # melyik sarok: "tl", "tr", "bl", "br"
 }
 
 SIZES = [0.75, 1.0, 1.25, 1.5]
@@ -33,6 +36,7 @@ MARKERS = [
     ("fish", "Halacska"),
 ]
 DRAG_MODES = [("stretch", "Nyújtózkodás"), ("sit", "Üljön és várjon")]
+REST_CORNERS = [("tl", "Bal fent"), ("tr", "Jobb fent"), ("bl", "Bal lent"), ("br", "Jobb lent")]
 HOTKEYS = [("Ctrl+Alt+C", 0x0002 | 0x0001, ord("C")),
            ("Alt+Shift+C", 0x0001 | 0x0004, ord("C")),
            ("Ctrl+Alt+Shift+C", 0x0002 | 0x0001 | 0x0004, ord("C")),
@@ -125,7 +129,9 @@ def save_config(cfg):
 
 
 def autostart_command():
-    """„Indulás a Windows-zal”: pythonw.exe + a gyökér app.py, idézőjelezve."""
+    """„Indulás a Windows-zal”: fagyasztott exe esetén csak maga az exe, különben pythonw + app.py."""
+    if _FROZEN:
+        return '"{}"'.format(os.path.abspath(sys.executable))
     exe = sys.executable
     if os.path.basename(exe).lower() == "python.exe":
         pw = os.path.join(os.path.dirname(exe), "pythonw.exe")

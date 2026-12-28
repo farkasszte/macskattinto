@@ -1,10 +1,11 @@
 # -*- coding: utf-8 -*-
 """Grafikus beállítás-panel: réteg-ablakban Pillow-val rajzolt kártyák."""
 import ctypes
+import math
 import os
 from PIL import Image, ImageDraw, ImageFont
 
-from .config import DRAG_MODES, HOTKEYS, MARKERS, SIZES, autostart_enabled
+from .config import DRAG_MODES, HOTKEYS, MARKERS, REST_CORNERS, SIZES, autostart_enabled
 from .sprites import premul_bgra
 from .win32 import MONITORINFOEXW, POINT, LayeredWindow, user32
 
@@ -208,13 +209,18 @@ class Panel:
         y += 42 + 8
 
         # 1. kártya: macska
-        h1 = 233
+        show_corners = bool(cfg.get("rest_corner"))
+        h1 = 233 + (38 if show_corners else 0)
         pt.card(y, h1)
         ty = y + 10
         ty = pt.trow(ty, "Megjelenítése", bool(cfg.get("visible")), "visible")
         ty = pt.trow(ty, "Rendszerkurzor elrejtése", bool(cfg.get("hide_pointer")), "hide_pointer")
         ty = pt.trow(ty, "Elrejtés képernyőképről", bool(cfg.get("hide_capture")), "hide_capture")
-        ty = pt.trow(ty, "Sarokban pihenés", bool(cfg.get("rest_corner")), "rest_corner")
+        ty = pt.trow(ty, "Sarokban pihenés", show_corners, "rest_corner")
+        if show_corners:
+            ty = pt.sblock(ty, "",
+                           [("rest_pos:" + k, lab, None) for k, lab in REST_CORNERS],
+                           "rest_pos:" + cfg.get("rest_pos", "br"), pt.f_small)
         pt.sblock(ty, "Húzáskor",
                   [("drag_mode:" + k, lab, None) for k, lab in DRAG_MODES],
                   "drag_mode:" + cfg.get("drag_mode", "stretch"))
@@ -234,9 +240,14 @@ class Panel:
                        "always:1" if cfg.get("marker_always") else "always:0")
         y += h2 + 8
 
-        # 3. kártya: megjelenés (a kisállat-sor 4-esével tördel, ha sok csomag van)
+        # 3. kártya: megjelenés (kiegyenlített sorok: 5 → 3+2, 8 → 4+4)
         pets = self.app.sprites.pets_info()
-        rows = [pets[i:i + 4] for i in range(0, len(pets), 4)] or [[]]
+        if pets:
+            n_rows = max(1, math.ceil(len(pets) / 4.0))
+            per_row = math.ceil(len(pets) / float(n_rows))
+            rows = [pets[i:i + per_row] for i in range(0, len(pets), per_row)]
+        else:
+            rows = [[]]
         h3 = 12 + 59 * 2 + 38 * (len(rows) - 1)
         pt.card(y, h3)
         sy = y + 10

@@ -6,7 +6,7 @@ from collections import OrderedDict
 from PIL import Image, ImageDraw
 
 from . import config
-from .win32 import system_arrow
+from .win32 import system_arrow, system_hand
 
 STRIP_CACHE = 8           # egyszerre megőrzött csík (irány, animáció) – 2,2 MB/db, hideg betöltés ~3 ms
 FRAME_CACHE = 128         # egyszerre megőrzött kész frame (premultiplied BGRA)
@@ -82,6 +82,46 @@ def _make_toy_marker(kind):
         big.paste(outline, (0, 0), alpha)
         big.alpha_composite(fg)
     return big.resize((s, s), Image.LANCZOS).convert("RGBa")
+
+
+def _make_ibeam_marker():
+    """Kontrasztos I-beam (szövegkurzor) jelölő fehér körvonallal — sötét és világos háttéren is jól látszik."""
+    s = 48
+    ss = 4
+    w = s * ss
+    c = w // 2
+    img = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    y0, y1 = 7 * ss, 41 * ss
+    serif = 6 * ss
+    # fehér körvonal
+    wo = 6 * ss
+    d.line([(c, y0), (c, y1)], fill=(255, 255, 255, 255), width=wo)
+    d.line([(c - serif - ss, y0), (c + serif + ss, y0)], fill=(255, 255, 255, 255), width=wo)
+    d.line([(c - serif - ss, y1), (c + serif + ss, y1)], fill=(255, 255, 255, 255), width=wo)
+    # sötét belső szár
+    wi = 2.6 * ss
+    d.line([(c, y0), (c, y1)], fill=(26, 28, 36, 255), width=max(1, int(round(wi))))
+    d.line([(c - serif, y0), (c + serif, y0)], fill=(26, 28, 36, 255), width=max(1, int(round(wi))))
+    d.line([(c - serif, y1), (c + serif, y1)], fill=(26, 28, 36, 255), width=max(1, int(round(wi))))
+    return img.resize((s, s), Image.LANCZOS).convert("RGBa")
+
+
+def _make_hand_marker():
+    """Tartalék mutató kéz jelölő (ha a rendszerkurzor nem elérhető)."""
+    s = 48
+    ss = 2
+    w = s * ss
+    img = Image.new("RGBA", (w, w), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    pts = [
+        (19, 6), (23, 6), (24, 18), (29, 17), (31, 20), (35, 20), (36, 25),
+        (36, 33), (32, 41), (20, 41), (14, 34), (11, 26), (15, 24), (19, 28),
+    ]
+    poly = [(x * ss, y * ss) for x, y in pts]
+    d.polygon(poly, fill=(255, 255, 255, 255), outline=(28, 30, 36, 255))
+    d.line(poly + [poly[0]], fill=(28, 30, 36, 255), width=2 * ss, joint="curve")
+    return img.resize((s, s), Image.LANCZOS).convert("RGBa")
 
 
 def premul_bgra(im):
@@ -160,6 +200,17 @@ class Sprites:
         for toy in ("laser", "yarn", "fish"):
             if toy not in self.markers:
                 self.markers[toy] = _make_toy_marker(toy)
+        # Kontextus-kurzor jelölők: írási (I-beam) és mutató kéz — a rendszerkurzor rejtésekor jelennek meg
+        hand, hand_hs = system_hand()
+        if hand is not None:
+            self.markers["hand"] = hand.convert("RGBa")
+            hand_meta = {"size": float(self.markers["hand"].width),
+                         "physical": True,
+                         "hotspot": list(hand_hs)}
+        else:
+            self.markers["hand"] = _make_hand_marker()
+            hand_meta = {"size": 28.0, "hotspot": [0.44, 0.12]}
+        self.markers["ibeam"] = _make_ibeam_marker()
         self.marker_meta = {
             "paw": {"size": 26.0},
             "dot": {"size": 12.0},
@@ -167,6 +218,8 @@ class Sprites:
             "laser": {"size": 20.0},
             "yarn": {"size": 26.0},
             "fish": {"size": 30.0, "hotspot": [0.16, 0.45]},
+            "hand": hand_meta,
+            "ibeam": {"size": 22.0, "hotspot": [0.5, 0.5]},
         }
 
     @staticmethod

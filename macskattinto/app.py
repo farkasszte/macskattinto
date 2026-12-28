@@ -10,6 +10,7 @@ from ctypes import wintypes
 
 from . import config
 from .brain import Brain
+from .effects import render_effect_frame
 from .panel import Panel
 from .sprites import Marker, Sprites
 from .win32 import (
@@ -65,9 +66,11 @@ from .win32 import (
     WNDCLASSEXW,
     WNDPROC,
     LayeredWindow,
+    cursor_kind,
     cursor_pos as _win_cursor_pos,
     enable_dpi_awareness,
     hide_system_cursor,
+    is_shell_overlay_active,
     monitor_dpi_scale,
     monitor_handle,
     monitor_refresh,
@@ -103,14 +106,19 @@ class App:
         # rejtett vezérlő ablak (tálca + hotkey)
         self.ctl_hwnd = user32.CreateWindowExW(0, "CatCursorCtl", "CatCursorCtl", 0,
                                                0, 0, 0, 0, None, None, HINST, None)
-        # két réteg-ablak: macska + jelölő
+        # réteg-ablakok: macska, effekt-részecskék (Zzz/szív/csillag), jelölő
         self.cat_win = LayeredWindow("CatCursorCat", 120, 130, 0, 0)
+        self.fx_win = LayeredWindow("CatCursorFx", 92, 72, 0, 0)
+        self.fx_win.hide()
         self.marker_win = LayeredWindow("CatCursorMark", 64, 64, 0, 0)
 
         self._t = 0.0             # játékóra (a tickek közti valódi eltelt időből, lásd _now)
         self._tick_last = None    # a legutóbbi WM_APP_TICK valódi időbélyege (perf_counter)
         self._last_raise = -1.0
         self._panel_hide_t = None
+        self._shell_overlay = False
+        self._overlay_next = 0.0
+        self._cursor_suppressed = False
         now = self._now()
         px, py = self.cursor_pos()
         self._mon = monitor_handle(px, py)
@@ -134,6 +142,7 @@ class App:
 
         self.last_frame_key = None
         self.last_marker_key = None
+        self.last_fx_key = None
 
         self.hook = user32.SetWindowsHookExW(WH_MOUSE_LL, self.hook_cb, HINST, 0)
         self._apply_hotkey()
@@ -189,7 +198,8 @@ class App:
 
     # -------------------------------------------------------- ablak osztályok
     def _register_classes(self):
-        for name in ("CatCursorCtl", "CatCursorCat", "CatCursorMark", "CatCursorPanel"):
+        for name in ("CatCursorCtl", "CatCursorCat", "CatCursorFx",
+                     "CatCursorMark", "CatCursorPanel"):
             wc = WNDCLASSEXW()
             wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
             wc.style = 0
@@ -267,7 +277,29 @@ class App:
         return nid
 
     def _tray_add(self):
-        self.hicon = user32.LoadImageW(None, os.path.join(config.ASSETS, "cat.ico"), IMAGE_ICON,
+        ico_path = os.path.join(config.ASSETS, "cat.ico")
+        if not os.path.isfile(ico_path):
+            # Friss repó-klónnál / exe-nél nincs assets/cat.ico: az aktív kisállatból generálunk egyet
+            try:
+                import tempfile
+                from PIL import Image
+                src = os.path.join(self.sprites.frames_dir, "left", "idle.webp")
+                if os.path.isfile(src):
+                    with Image.open(src) as strip:
+                        cell = strip.convert("RGBA").crop((0, 0, self.sprites.cw, self.sprites.ch))
+                    bb = cell.getbbox()
+                    if bb:
+                        cell = cell.crop(bb)
+                    side = max(cell.size)
+                    sq = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+                    sq.paste(cell, ((side - cell.width) // 2, (side - cell.height) // 2))
+                    ico_path = os.path.join(tempfile.gettempdir(), "macskattinto_tray.ico")
+                    sq.resize((64, 64), Image.LANCZOS).save(
+                        ico_path, sizes=[(16, 16), (32, 32), (48, 48), (64, 64)]
+                    )
+            except Exception:
+                pass
+        self.hicon = user32.LoadImageW(None, ico_path, IMAGE_ICON,
                                        user32.GetSystemMetrics(SM_CXSMICON),
                                        user32.GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE)
         nid = self._tray_data(NIF_MESSAGE | NIF_ICON | NIF_TIP)
@@ -341,6 +373,7 @@ class App:
         self.brain.s = self.k / 2.0
         self.last_frame_key = None
         self.last_marker_key = None
+        self.last_fx_key = None
 
     def set_size(self, s):
         self.cfg["size"] = s
@@ -352,7 +385,8 @@ class App:
         self.sprites.set_pet(key)
         self.cfg["pet"] = self.sprites.pet_id       # ismeretlen id esetén az első csomag lesz a kijelölt
         self.last_frame_key = None
-        self.last_marker_key = None                 # a mancs-jelölő színe is azonnal váltson
+        self.last_marker_key = None
+        self.last_fx_key = None                 # a mancs-jelölő színe is azonnal váltson
         config.save_config(self.cfg)
 
     def toggle_autostart(self):
@@ -364,7 +398,7 @@ class App:
     def apply_capture(self):
         """Képernyőkép / képernyőmegosztás elől elrejtés alkalmazása minden ablakra."""
         hide = bool(self.cfg.get("hide_capture"))
-        for w in (self.cat_win, self.marker_win, getattr(self.panel, "win", None)):
+        for w in (self.cat_win, self.fx_win, self.marker_win, getattr(self.panel, "win", None)):
             if w is not None:
                 w.set_exclude_capture(hide)
 
@@ -378,6 +412,12 @@ class App:
         self.apply_pointer()
         config.save_config(self.cfg)
 
+    def set_rest_pos(self, pos):
+        if pos not in ("tl", "tr", "bl", "br"):
+            pos = "br"
+        self.cfg["rest_pos"] = pos
+        config.save_config(self.cfg)
+
     def set_drag_mode(self, mode):
         if mode not in ("stretch", "sit"):
             mode = "stretch"
@@ -386,11 +426,15 @@ class App:
         config.save_config(self.cfg)
 
     def _corner_anchor(self, px, py):
-        """Sarokban pihenés célpontja: a monitor munkaterületének jobb alsó sarka."""
-        _l, _t, right, bottom = monitor_work_area(px, py)
+        """Sarokban pihenés célpontja a választott sarok (`tl`/`tr`/`bl`/`br`) szerint."""
+        left, top, right, bottom = monitor_work_area(px, py)
         pad_x = max(56.0, 62.0 * self.k)
-        pad_y = max(24.0, 26.0 * self.k)
-        return float(right - pad_x), float(bottom - pad_y)
+        pad_bot = max(24.0, 26.0 * self.k)
+        pad_top = max(78.0, 86.0 * self.k)
+        pos = self.cfg.get("rest_pos", "br")
+        ax = (left + pad_x) if "l" in pos else (right - pad_x)
+        ay = (top + pad_top) if "t" in pos else (bottom - pad_bot)
+        return float(ax), float(ay)
 
     def set_hotkey(self, name):
         self.cfg["hotkey"] = name
@@ -414,6 +458,8 @@ class App:
             self.set_hide_capture(not self.cfg.get("hide_capture"))
         elif kind == "rest_corner":
             self.set_rest_corner(not self.cfg.get("rest_corner"))
+        elif kind == "rest_pos":
+            self.set_rest_pos(arg)
         elif kind == "drag_mode":
             self.set_drag_mode(arg)
         elif kind == "marker":
@@ -435,7 +481,7 @@ class App:
         wins = []
         if self.panel.win is not None:
             wins.append(self.panel.win)
-        wins += [self.cat_win, self.marker_win]
+        wins += [self.cat_win, self.fx_win, self.marker_win]
         for w in wins:
             if w.visible:
                 user32.SetWindowPos(w.hwnd, wintypes.HWND(HWND_TOPMOST), 0, 0, 0, 0,
@@ -449,9 +495,21 @@ class App:
         """A rendszerkurzor rejtése és a mancslenyomat-állandósítás beállítása."""
         hide = (bool(self.cfg.get("hide_pointer"))
                 and bool(self.cfg.get("visible"))
-                and not bool(self.cfg.get("rest_corner")))
+                and not bool(self.cfg.get("rest_corner"))
+                and not self._shell_overlay)
         self.marker_pinned = hide and bool(self.cfg.get("marker_always"))
         hide_system_cursor(hide)
+
+    def _sync_shell_overlay(self, now):
+        """Win+Tab / Alt+Tab / Start / Keresés közben a rendszerkurzort átmenetileg visszaállítja."""
+        if now < self._overlay_next:
+            return
+        self._overlay_next = now + 0.1
+        active = bool(self.cfg.get("hide_pointer")) and bool(self.cfg.get("visible")) \
+            and not bool(self.cfg.get("rest_corner")) and is_shell_overlay_active()
+        if active != self._shell_overlay:
+            self._shell_overlay = active
+            self.apply_pointer()
 
     def set_visible(self, vis):
         self.cfg["visible"] = bool(vis)
@@ -467,6 +525,7 @@ class App:
             self.apply_pointer()
         else:
             self.cat_win.hide()
+            self.fx_win.hide()
             self.marker_win.hide()
             self.marker_pinned = False
             hide_system_cursor(False)
@@ -533,6 +592,27 @@ class App:
                 if self.panel.is_open:
                     self.panel.refresh()
 
+    def _render_fx(self, now, wx, wy, cw):
+        b = self.brain
+        st = b.state
+        if st not in ("sleep", "purr", "spin"):
+            if self.fx_win.visible:
+                self.fx_win.hide()
+            return
+        t_q = int((now - b.anim_t0) * 10.0)
+        key = (st, t_q, wx, wy)
+        if key == self.last_fx_key and self.fx_win.visible:
+            return
+        rendered = render_effect_frame(st, t_q / 10.0, scale=self.k)
+        if rendered is None:
+            return
+        fw, fh, fdata = rendered
+        fx = int(round(wx + (cw - fw) * 0.5))
+        fy = int(round(wy - fh * 0.45))
+        self.fx_win.show()
+        self.fx_win.blit(fw, fh, fdata, fx, fy)
+        self.last_fx_key = key
+
     def _render_cat(self, now):
         sp = self.sprites
         b = self.brain
@@ -547,20 +627,34 @@ class App:
         if key != self.last_frame_key:
             self.cat_win.blit(w, h, data, wx, wy)
             self.last_frame_key = key
+        self._render_fx(now, wx, wy, w)
 
-    def _render_marker(self, now, px, py):
-        st = self.marker.state(now, px, py, self.marker_pinned)
-        if st is None:
-            if self.marker_win.visible:
-                self.marker_win.hide()
-            return
+    def _render_marker(self, now, px, py, ck="arrow"):
         sp = self.sprites
-        mx, my, sc, alpha = st
-        kind = self.cfg.get("marker", "paw")
-        if kind not in sp.markers:
-            kind = "paw"
-        if kind == "arrow":
-            sc = 1.0          # a nyílkurzor ne pattogjon
+        # Rejtett rendszerkurzornál a mutató kéz / írási (I-beam) kurzort saját jelölőként rajzoljuk,
+        # így nem villog össze a macskával / mancs-jelölővel és a kattintható/írható hely is látszik.
+        use_ctx = (self.cfg.get("hide_pointer") and self.cfg.get("visible")
+                   and not self.cfg.get("rest_corner") and not self._shell_overlay)
+        ctx_kind = ck if (use_ctx and ck in ("hand", "ibeam") and ck in sp.markers) else None
+
+        if ctx_kind is not None:
+            kind = ctx_kind
+            mx, my, alpha = float(px), float(py), 1.0
+            p = now - self.marker.pop_t
+            sc = 1.0 + (0.22 * (1.0 - min(1.0, p / 0.14)) if kind == "hand" and 0.0 <= p < 0.14 else 0.0)
+        else:
+            pinned = self.marker_pinned and not (use_ctx and ck == "system")
+            st = self.marker.state(now, px, py, pinned)
+            if st is None:
+                if self.marker_win.visible:
+                    self.marker_win.hide()
+                return
+            mx, my, sc, alpha = st
+            kind = self.cfg.get("marker", "paw")
+            if kind not in sp.markers:
+                kind = "paw"
+            if kind == "arrow":
+                sc = 1.0          # a nyílkurzor ne pattogjon
         msz = sp.marker_px_size(kind, self.dpi, sc)
         pw, ph, pdata = sp.marker_frame(kind, msz, alpha)
         hx, hy = sp.marker_hotspot(kind)
@@ -583,14 +677,30 @@ class App:
         self._sync_button_state(now)
         self._cat_moving = bool(self.cfg["visible"]) and self.brain.anim in ("walk", "run")
         self._sync_monitor(now, px, py)
+        self._sync_shell_overlay(now)
 
         if not self.cfg["visible"]:
             return
+        ck = cursor_kind() if (not self.cfg.get("rest_corner") and not self._shell_overlay) else "arrow"
+        suppressed = ck in ("custom", "hidden") and not self.panel.is_open
+        if suppressed:
+            if not self._cursor_suppressed:
+                self._cursor_suppressed = True
+                self.cat_win.hide()
+                self.fx_win.hide()
+                self.marker_win.hide()
+            return
+        if self._cursor_suppressed:
+            self._cursor_suppressed = False
+            self.cat_win.show()
+            self.last_frame_key = None
+            self.last_marker_key = None
+            self.last_fx_key = None
         if now - self._last_raise >= 0.1:
             self._raise()
             self._last_raise = now
         self._render_cat(now)
-        self._render_marker(now, px, py)
+        self._render_marker(now, px, py, ck)
 
     # -------------------------------------------------------- ciklus
     def run(self):
@@ -620,7 +730,8 @@ class App:
             user32.UnregisterHotKey(self.ctl_hwnd, 1)
         except Exception:
             pass
-        for w in (getattr(self, "cat_win", None), getattr(self, "marker_win", None),
+        for w in (getattr(self, "cat_win", None), getattr(self, "fx_win", None),
+                  getattr(self, "marker_win", None),
                   getattr(getattr(self, "panel", None), "win", None)):
             if w is not None:
                 try:

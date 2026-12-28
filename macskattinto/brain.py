@@ -33,6 +33,7 @@ SHAKE_FLIPS = 3
 SHAKE_WINDOW = 0.55
 SHAKE_MIN_TRAVEL = 130.0
 SPIN_COOLDOWN = 4.0
+SPIN_SPEED = 2.5          # a 3,6 s-os spin_and_fall gyorsítva (~1,44 s)
 CIRCLE_WINDOW = 1.25      # s: körözés-ablak a macska körül
 CIRCLE_MIN_ANGLE = 1.85 * 2.0 * math.pi   # majdnem 2 teljes kör → szédülés
 CIRCLE_MIN_R = 22.0
@@ -266,7 +267,7 @@ class Brain:
         if abs(ang_sum) >= CIRCLE_MIN_ANGLE:
             self.last_spin = now
             self.state = "spin"
-            self.play("spin_and_fall", now)
+            self.play("spin_and_fall", now, speed=SPIN_SPEED)
             self.path.clear()
             self.circle_pts.clear()
             return True
@@ -305,7 +306,7 @@ class Brain:
         if shake and travel >= SHAKE_MIN_TRAVEL:
             self.last_spin = now
             self.state = "spin"
-            self.play("spin_and_fall", now)
+            self.play("spin_and_fall", now, speed=SPIN_SPEED)
             self.path.clear()
             return True
         return False
@@ -367,6 +368,8 @@ class Brain:
         scrolling = now < self.roll_until
         if scrolling and self.state not in ("roll", "spin"):
             self.state = "roll"
+            if "down" in self.sprites.dirs:
+                self.dir = self.sprites.dirs.index("down")   # görgetésnél mindig szembe fordul
             self.play("roll", now)
             self.roll_t = 0.0
             self.roll_v = 0.0

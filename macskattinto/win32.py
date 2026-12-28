@@ -77,6 +77,39 @@ TPM_RIGHTBUTTON = 0x0002
 TPM_NONOTIFY = 0x0080
 SPI_SETCURSORS = 0x0057
 OCR_NORMAL = 32512
+OCR_IBEAM = 32513
+OCR_HAND = 32649
+OCR_WAIT = 32514
+OCR_CROSS = 32515
+OCR_UP = 32516
+OCR_SIZENWSE = 32642
+OCR_SIZENESW = 32643
+OCR_SIZEWE = 32644
+OCR_SIZENS = 32645
+OCR_SIZEALL = 32646
+OCR_NO = 32648
+OCR_APPSTARTING = 32650
+OCR_HELP = 32651
+_SYSTEM_CURSOR_IDS = (
+    OCR_WAIT, OCR_CROSS, OCR_UP, OCR_SIZENWSE, OCR_SIZENESW,
+    OCR_SIZEWE, OCR_SIZENS, OCR_SIZEALL, OCR_NO, OCR_APPSTARTING, OCR_HELP,
+)
+CURSOR_SHOWING = 0x00000001
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_HIDDEN_CURSOR_IDS = (OCR_NORMAL, OCR_IBEAM, OCR_HAND)
+_SHELL_OVERLAY_CLASSES = frozenset((
+    "MultitaskingViewFrame",                # Win10/11 Task View (Win+Tab) / Alt+Tab
+    "XamlExplorerHostIslandWindow",         # Win11 Task View / Alt+Tab / Snap / Shell islands
+    "TaskSwitcherWnd",                      # Klasszikus Alt+Tab
+    "ForegroundStaging",                    # Win10/11 Task View átmeneti ablak
+    "TopLevelWindowForOverflowXamlIsland",  # Win11 tálca túlcsordulás
+))
+_SHELL_OVERLAY_PROCS = frozenset((
+    "startmenuexperiencehost.exe",
+    "searchhost.exe",
+    "searchapp.exe",
+    "shellexperiencehost.exe",
+))
 WDA_NONE = 0x00000000
 WDA_EXCLUDEFROMCAPTURE = 0x00000011
 VK_LBUTTON = 0x01
@@ -86,6 +119,11 @@ VK_MBUTTON = 0x04
 
 class POINT(ctypes.Structure):
     _fields_ = [("x", wintypes.LONG), ("y", wintypes.LONG)]
+
+
+class CURSORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("flags", wintypes.DWORD),
+                ("hCursor", wintypes.HANDLE), ("ptScreenPos", POINT)]
 
 
 class SIZE(ctypes.Structure):
@@ -207,6 +245,18 @@ def _setup_prototypes():
                                            ctypes.POINTER(BLENDFUNCTION), wintypes.DWORD]
     user32.UpdateLayeredWindow.restype = wintypes.BOOL
     user32.GetCursorPos.argtypes = [ctypes.POINTER(POINT)]
+    user32.GetCursorInfo.argtypes = [ctypes.POINTER(CURSORINFO)]
+    user32.GetCursorInfo.restype = wintypes.BOOL
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+    user32.GetClassNameW.restype = ctypes.c_int
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                                    wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
     kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
     kernel32.GetModuleHandleW.restype = wintypes.HMODULE
     user32.TranslateMessage.argtypes = [ctypes.POINTER(MSG)]
@@ -422,18 +472,14 @@ def _cursor_image(hcur):
             user32.DestroyIcon(hicon)
 
 
-def system_arrow():
-    """A nyílkurzor képe (RGBA) és hotspotja arányban (0..1) — futásidőben, a gépről.
-
-    Először a mostani kurzortémát (LoadCursorW(IDC_ARROW)), ha az épp el van rejtve
-    (pl. a saját SetSystemCursor-unk), akkor a Windows alap nyilát
-    (a Windows Cursors mappájában lévő aero_arrow.cur), végül None → ilyenkor assets/arrow.png a tartalék."""
+def _system_cursor(ocr_id, fallback_name):
+    """Rendszerkurzor képe (RGBA) és hotspotja arányban (0..1), opcionális Cursors/*.cur tartalékkal."""
     got = None
     try:
         # a megosztott rendszerkurzort NEM szabad DestroyCursor-ral elengedni
-        got = _cursor_image(user32.LoadCursorW(None, ctypes.c_void_p(OCR_NORMAL)))
-        if got is None:
-            cur = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Cursors", "aero_arrow.cur")
+        got = _cursor_image(user32.LoadCursorW(None, ctypes.c_void_p(ocr_id)))
+        if got is None and fallback_name:
+            cur = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Cursors", fallback_name)
             if os.path.exists(cur):
                 hcur = user32.LoadCursorFromFileW(cur)
                 try:
@@ -448,6 +494,73 @@ def system_arrow():
     return None, (0.0, 0.0)
 
 
+def system_arrow():
+    """A nyílkurzor képe (RGBA) és hotspotja arányban (0..1) — futásidőben, a gépről.
+
+    Először a mostani kurzortémát (LoadCursorW(IDC_ARROW)), ha az épp el van rejtve
+    (pl. a saját SetSystemCursor-unk), akkor a Windows alap nyilát
+    (a Windows Cursors mappájában lévő aero_arrow.cur), végül None → ilyenkor assets/arrow.png a tartalék."""
+    return _system_cursor(OCR_NORMAL, "aero_arrow.cur")
+
+
+def system_hand():
+    """A mutató kéz kurzor képe (RGBA) és hotspotja arányban (0..1) — futásidőben, a gépről."""
+    return _system_cursor(OCR_HAND, "aero_link.cur")
+
+
+def cursor_kind():
+    """Az aktív rendszerkurzor típusa: 'arrow' | 'ibeam' | 'hand' | 'system' | 'custom' | 'hidden'."""
+    try:
+        ci = CURSORINFO()
+        ci.cbSize = ctypes.sizeof(ci)
+        if not user32.GetCursorInfo(ctypes.byref(ci)):
+            return "arrow"
+        if not (ci.flags & CURSOR_SHOWING) or not ci.hCursor:
+            return "hidden"
+        h = ci.hCursor
+        if h == user32.LoadCursorW(None, ctypes.c_void_p(OCR_NORMAL)):
+            return "arrow"
+        if h == user32.LoadCursorW(None, ctypes.c_void_p(OCR_HAND)):
+            return "hand"
+        if h == user32.LoadCursorW(None, ctypes.c_void_p(OCR_IBEAM)):
+            return "ibeam"
+        for cid in _SYSTEM_CURSOR_IDS:
+            if h == user32.LoadCursorW(None, ctypes.c_void_p(cid)):
+                return "system"
+        return "custom"
+    except Exception:
+        return "arrow"
+
+
+def is_shell_overlay_active():
+    """True, ha olyan rendszerfelület (Win+Tab, Alt+Tab, Start, Keresés, Gyorsbeállítások)
+    van elöl, amely elfedheti a macskát — ilyenkor a rendszerkurzort visszaállítjuk."""
+    try:
+        fg = user32.GetForegroundWindow()
+        if not fg:
+            return False
+        buf = ctypes.create_unicode_buffer(64)
+        if user32.GetClassNameW(fg, buf, 64) > 0 and buf.value in _SHELL_OVERLAY_CLASSES:
+            return True
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(fg, ctypes.byref(pid))
+        if pid.value:
+            hp = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+            if hp:
+                try:
+                    pbuf = ctypes.create_unicode_buffer(260)
+                    sz = wintypes.DWORD(260)
+                    if kernel32.QueryFullProcessImageNameW(hp, 0, pbuf, ctypes.byref(sz)):
+                        exe = os.path.basename(pbuf.value).lower()
+                        if exe in _SHELL_OVERLAY_PROCS:
+                            return True
+                finally:
+                    kernel32.CloseHandle(hp)
+    except Exception:
+        pass
+    return False
+
+
 HIDDEN_CURSOR = False
 
 
@@ -459,18 +572,25 @@ def restore_cursors():
 
 
 def hide_system_cursor(hide):
-    """A rendszer nyílkurzorját átlátszóra cseréli (vagy visszaállítja)."""
+    """A rendszer nyíl-, írási (I-beam) és mutató kéz kurzorját átlátszóra cseréli (vagy visszaállítja)."""
     global HIDDEN_CURSOR
     if hide == HIDDEN_CURSOR:
         return
     if hide:
-        # 1x1 átlátszó kurzor: AND=0xFF (a képernyő marad), XOR=0x00
+        # minden kurzor-ID saját 1x1 átlátszó kurzort kap (SetSystemCursor átveszi a tulajdonjogot)
         and_mask = ctypes.c_byte(-1)
         xor_mask = ctypes.c_byte(0)
-        hcur = user32.CreateCursor(HINST, 0, 0, 1, 1, ctypes.byref(and_mask), ctypes.byref(xor_mask))
-        if hcur:
-            if user32.SetSystemCursor(hcur, OCR_NORMAL):
-                HIDDEN_CURSOR = True
+        ok_any = False
+        for cid in _HIDDEN_CURSOR_IDS:
+            hcur = user32.CreateCursor(HINST, 0, 0, 1, 1,
+                                       ctypes.byref(and_mask), ctypes.byref(xor_mask))
+            if hcur:
+                if user32.SetSystemCursor(hcur, cid):
+                    ok_any = True
+                else:
+                    user32.DestroyCursor(hcur)
+        if ok_any:
+            HIDDEN_CURSOR = True
     else:
         restore_cursors()
 
