@@ -27,9 +27,9 @@ PETS = os.path.join(HERE, "pets")           # kisállat-csomagok
 
 # (id, név, forrás-könyvtár a research/ alatt, swatch szín a panelhez, mancs színe)
 PETS_DEF = [
-    ("black",  "O Fekete macska", "dirs",        (28, 28, 30),    (24, 24, 26)),
-    ("orange", "O Vörös macska",  "dirs_orange", (238, 142, 53),  (238, 142, 53)),
-    ("grey",   "O Szürke macska", "dirs_orange", (150, 150, 153), (150, 150, 153)),
+    ("black",       "O Fekete macska", "dirs",        (28, 28, 30),    (24, 24, 26)),
+    ("orig_orange", "O Vörös macska",  "dirs_orange", (238, 142, 53),  (238, 142, 53)),
+    ("grey",        "O Szürke macska", "dirs_orange", (150, 150, 153), (150, 150, 153)),
 ]
 GREY_SAT = 0.12                 # a szürke macska szaturációja (a vörösből)
 DESAT = {"grey"}

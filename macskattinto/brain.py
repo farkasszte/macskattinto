@@ -114,6 +114,8 @@ class Brain:
     # -- animáció
     def play(self, name, now, speed=1.0):
         a = self.sprites.anim(name)
+        if name != "sleep":
+            self.sleep_t0 = None
         self.anim = name
         self.anim_t0 = now
         self.anim_dur = (a["duration_ms"] / 1000.0) / speed
@@ -151,6 +153,7 @@ class Brain:
 
     def set_idle(self, now, px, py):
         self.state = "idle"
+        self.sleep_t0 = None
         self.play("idle", now)
         self.last_activity = now
         self.idle_ref = (px, py)
@@ -266,6 +269,7 @@ class Brain:
             prev = (vx, vy)
         if abs(ang_sum) >= CIRCLE_MIN_ANGLE:
             self.last_spin = now
+            self.sleep_t0 = None
             self.state = "spin"
             self.play("spin_and_fall", now, speed=SPIN_SPEED)
             self.path.clear()
@@ -305,6 +309,7 @@ class Brain:
                  or (flips_y >= SHAKE_FLIPS and tx <= 0.5 * ty))
         if shake and travel >= SHAKE_MIN_TRAVEL:
             self.last_spin = now
+            self.sleep_t0 = None
             self.state = "spin"
             self.play("spin_and_fall", now, speed=SPIN_SPEED)
             self.path.clear()
@@ -337,7 +342,7 @@ class Brain:
                         and self.state not in ("spin", "roll"):
                     self._swat(now, p.btn)
         elif kind == "wheel":
-            if self.state in ("spin", "stretch"):   # húzás/forgás közben ne szakítsa félbe
+            if self.state in ("spin", "stretch", "drag_sit"):   # húzás/forgás közben ne szakítsa félbe
                 return
             d = max(-WHEEL_CLAMP, min(WHEEL_CLAMP, float(ev[1])))
             if d:
@@ -368,6 +373,7 @@ class Brain:
         scrolling = now < self.roll_until
         if scrolling and self.state not in ("roll", "spin"):
             self.state = "roll"
+            self.sleep_t0 = None
             if "down" in self.sprites.dirs:
                 self.dir = self.sprites.dirs.index("down")   # görgetésnél mindig szembe fordul
             self.play("roll", now)
@@ -405,6 +411,7 @@ class Brain:
         p = self.press
         if (p is not None and p.dragged and self.button_down != 0
                 and self.state not in ("spin", "roll", "stretch", "drag_sit")):
+            self.sleep_t0 = None
             if self.drag_mode == "sit":
                 self.state = "drag_sit"
                 self.play("sit", now)
@@ -493,22 +500,25 @@ class Brain:
             self.state = "sit"
             self.play("sit", now)
 
-    def tick(self, now, dt, px, py, events, marker_pop):
+    def tick(self, now, dt, px, py, events, marker_pop, real_px=None, real_py=None):
+        # rest_corner módban (px, py) a sarok-horgony, míg (rpx, rpy) a valódi egérpozíció
+        rpx = px if real_px is None else real_px
+        rpy = py if real_py is None else real_py
         for ev in events:
             self.handle_event(now, ev, marker_pop)
-        self.track_motion(now, px, py)
+        self.track_motion(now, rpx, rpy)
 
         if self.state == "spin":
             if self.anim_done(now):
                 self.set_idle(now, px, py)
             return
 
-        if self.try_shake(now, px, py):
+        if self.try_shake(now, rpx, rpy):
             return
         if self.try_circle(now):
             return
 
-        self._update_press(now, px, py)
+        self._update_press(now, rpx, rpy)
         if self._step_roll(now, dt, px, py):
             return
         if self._step_stretch(now, dt, px, py):
@@ -526,7 +536,7 @@ class Brain:
             self.set_idle(now, px, py)
             if was_wake and self._pending_wake_meow:
                 self._pending_wake_meow = False
-                if math.hypot(px - self.x, py - self.y) < 120.0:
+                if math.hypot(rpx - self.x, rpy - self.y) < 120.0:
                     self.trigger_meow(now)
                     return
         elif self.state == "lie":
@@ -538,7 +548,7 @@ class Brain:
                 self.play("sleep", now)
             return
 
-        if self.try_pet(now, px, py):
+        if self.try_pet(now, rpx, rpy):
             return
 
         dist = math.hypot(px - self.x, py - self.y)

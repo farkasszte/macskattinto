@@ -18,7 +18,7 @@ DEFAULT_CONFIG = {
     "hide_pointer": True,   # a rendszer nyílkurzorja rejtve (a macska van helyette)
     "marker": "paw",        # jelölő: "paw" (mancs), "dot" (pont), "arrow" (nyílkurzor)
     "marker_always": False, # jelölő állandóan a kurzornál (csak rejtett nyílnál)
-    "pet": "blender",       # a kisállat-csomag id-ja (pets/<id>/)
+    "pet": "orange",        # a kisállat-csomag id-ja (pets/<id>/)
     "hotkey": "Ctrl+Alt+C", # megjelenít/elrejt gyorsbillentyű (HOTKEYS lista)
     "hide_capture": False,  # elrejtés képernyőkép / képernyőmegosztás elől (WDA_EXCLUDEFROMCAPTURE)
     "drag_mode": "stretch", # húzáskor: "stretch" (nyújtózkodás) vagy "sit" (üljön és várjon)
@@ -94,19 +94,50 @@ def _write_json_atomic(path, data):
         raise
 
 
+def _sanitize_config(cfg):
+    """A betöltött config mezők típus- és tartomány-ellenőrzése (sérült JSON ne döntse le az appot)."""
+    out = dict(DEFAULT_CONFIG)
+    if not isinstance(cfg, dict):
+        return out
+    raw_sz = cfg.get("size", out["size"])
+    if not isinstance(raw_sz, bool):
+        try:
+            sz = float(raw_sz)
+            if 0 < sz <= 4.0:
+                out["size"] = sz
+        except (TypeError, ValueError):
+            pass
+    for bk in ("visible", "hide_pointer", "marker_always", "hide_capture", "rest_corner"):
+        if bk in cfg:
+            out[bk] = bool(cfg[bk])
+    valid_markers = {k for k, _ in MARKERS}
+    if isinstance(cfg.get("marker"), str) and cfg["marker"] in valid_markers:
+        out["marker"] = cfg["marker"]
+    valid_drag = {k for k, _ in DRAG_MODES}
+    if isinstance(cfg.get("drag_mode"), str) and cfg["drag_mode"] in valid_drag:
+        out["drag_mode"] = cfg["drag_mode"]
+    valid_corners = {k for k, _ in REST_CORNERS}
+    if isinstance(cfg.get("rest_pos"), str) and cfg["rest_pos"] in valid_corners:
+        out["rest_pos"] = cfg["rest_pos"]
+    valid_hotkeys = {nm for nm, _m, _v in HOTKEYS}
+    if isinstance(cfg.get("hotkey"), str) and cfg["hotkey"] in valid_hotkeys:
+        out["hotkey"] = cfg["hotkey"]
+    pet = cfg.get("pet")
+    if isinstance(pet, str) and pet:
+        out["pet"] = "orange" if pet == "blender" else pet
+    elif isinstance(cfg.get("coat"), str) and cfg["coat"]:
+        coat = cfg["coat"]
+        out["pet"] = "orange" if coat == "blender" else coat
+    return out
+
+
 def load_config():
-    cfg = dict(DEFAULT_CONFIG)
     try:
         with open(_config_path(), encoding="utf-8") as f:
             data = json.load(f)
-        for k in cfg:
-            if k in data:
-                cfg[k] = data[k]
-        if "pet" not in data and "coat" in data:
-            cfg["pet"] = data["coat"]              # régi kulcsnév átvitele
+        return _sanitize_config(data)
     except Exception:
-        pass
-    return cfg
+        return dict(DEFAULT_CONFIG)
 
 
 def save_config(cfg):

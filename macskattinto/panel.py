@@ -162,26 +162,33 @@ class Panel:
     def blit(self):
         self.win.blit(self.w, self.h, self.data, self._x, self._y)
 
-    def place(self):
-        """A kurzorhoz igazítva (balra-felé), a monitor munkaterületére szorítva."""
-        pt = POINT()
-        user32.GetCursorPos(ctypes.byref(pt))
+    def _clamp_pos(self, ref_x=None, ref_y=None):
+        """A panelt a monitor munkaterületére szorítja (méret- vagy DPI-változásnál ne lógjon ki)."""
+        if ref_x is None or ref_y is None:
+            ref_x = self._x + self.w // 2
+            ref_y = self._y + self.h // 2
         L, T, R, B = 0, 0, 1920, 1080
-        hm = user32.MonitorFromPoint(POINT(int(pt.x), int(pt.y)), 2)
+        hm = user32.MonitorFromPoint(POINT(int(ref_x), int(ref_y)), 2)
         mi = MONITORINFOEXW()
         mi.cbSize = ctypes.sizeof(mi)
         if hm and user32.GetMonitorInfoW(hm, ctypes.byref(mi)):
             L, T, R, B = mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom
-        x = int(pt.x) - self.w - 10
-        y = int(pt.y) - self.h - 10
-        x = max(L + 8, min(x, R - self.w - 8))
-        y = max(T + 8, min(y, B - self.h - 8))
-        self._x, self._y = x, y
+        self._x = max(L + 8, min(self._x, R - self.w - 8))
+        self._y = max(T + 8, min(self._y, B - self.h - 8))
+
+    def place(self):
+        """A kurzorhoz igazítva (balra-felé), a monitor munkaterületére szorítva."""
+        pt = POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        self._x = int(pt.x) - self.w - 10
+        self._y = int(pt.y) - self.h - 10
+        self._clamp_pos(pt.x, pt.y)
         self.blit()
 
     def refresh(self):
         if self.is_open:
             self.render()
+            self._clamp_pos()
             self.blit()
 
     def click(self, lx, ly):

@@ -19,6 +19,7 @@ HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, WPARAM, LPARAM)
 
 WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010         # a window zárása (a futó példány leállításához külső PostMessage-val is)
+WM_ENDSESSION = 0x0016    # Windows kijelentkezés / leállítás: kurzor visszaállítása
 WM_NULL = 0x0000
 WM_HOTKEY = 0x0312
 WM_APP = 0x8000
@@ -508,6 +509,19 @@ def system_hand():
     return _system_cursor(OCR_HAND, "aero_link.cur")
 
 
+_CURSOR_CACHE = {}
+
+
+def _cursor_table():
+    """A szabványos Windows kurzor-handle-ek egyszeri cache-e a gyors cursor_kind()-hez."""
+    if not _CURSOR_CACHE:
+        for cid in (OCR_NORMAL, OCR_HAND, OCR_IBEAM) + _SYSTEM_CURSOR_IDS:
+            h = user32.LoadCursorW(None, ctypes.c_void_p(cid))
+            if h:
+                _CURSOR_CACHE[cid] = h
+    return _CURSOR_CACHE
+
+
 def cursor_kind():
     """Az aktív rendszerkurzor típusa: 'arrow' | 'ibeam' | 'hand' | 'system' | 'custom' | 'hidden'."""
     try:
@@ -518,14 +532,15 @@ def cursor_kind():
         if not (ci.flags & CURSOR_SHOWING) or not ci.hCursor:
             return "hidden"
         h = ci.hCursor
-        if h == user32.LoadCursorW(None, ctypes.c_void_p(OCR_NORMAL)):
+        tbl = _cursor_table()
+        if h == tbl.get(OCR_NORMAL):
             return "arrow"
-        if h == user32.LoadCursorW(None, ctypes.c_void_p(OCR_HAND)):
+        if h == tbl.get(OCR_HAND):
             return "hand"
-        if h == user32.LoadCursorW(None, ctypes.c_void_p(OCR_IBEAM)):
+        if h == tbl.get(OCR_IBEAM):
             return "ibeam"
         for cid in _SYSTEM_CURSOR_IDS:
-            if h == user32.LoadCursorW(None, ctypes.c_void_p(cid)):
+            if h == tbl.get(cid):
                 return "system"
         return "custom"
     except Exception:

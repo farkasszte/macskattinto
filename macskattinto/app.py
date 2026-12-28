@@ -52,6 +52,7 @@ from .win32 import (
     WM_APP_TICK,
     WM_CONTEXTMENU,
     WM_DESTROY,
+    WM_ENDSESSION,
     WM_HOTKEY,
     WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN,
@@ -108,9 +109,11 @@ class App:
                                                0, 0, 0, 0, None, None, HINST, None)
         # réteg-ablakok: macska, effekt-részecskék (Zzz/szív/csillag), jelölő
         self.cat_win = LayeredWindow("CatCursorCat", 120, 130, 0, 0)
+        self.cat_win.hide()
         self.fx_win = LayeredWindow("CatCursorFx", 92, 72, 0, 0)
         self.fx_win.hide()
         self.marker_win = LayeredWindow("CatCursorMark", 64, 64, 0, 0)
+        self.marker_win.hide()
 
         self._t = 0.0             # játékóra (a tickek közti valódi eltelt időből, lásd _now)
         self._tick_last = None    # a legutóbbi WM_APP_TICK valódi időbélyege (perf_counter)
@@ -242,6 +245,11 @@ class App:
         if msg == WM_HOTKEY:
             self.toggle_visible()
             return 0
+        if msg == WM_ENDSESSION:
+            if wparam:
+                restore_cursors()
+                self.running = False
+            return 0
         if msg == WM_DESTROY:
             self.running = False
             user32.PostQuitMessage(0)
@@ -251,12 +259,17 @@ class App:
     # -------------------------------------------------------- egér hook
     def _hook(self, ncode, wparam, lparam):
         if ncode >= 0:
+            swap = bool(user32.GetSystemMetrics(SM_SWAPBUTTON))
             if wparam in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN):
                 info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
-                btn = {WM_LBUTTONDOWN: 1, WM_RBUTTONDOWN: 2, WM_MBUTTONDOWN: 4}[wparam]
+                btn = {WM_LBUTTONDOWN: 2 if swap else 1,
+                       WM_RBUTTONDOWN: 1 if swap else 2,
+                       WM_MBUTTONDOWN: 4}[wparam]
                 self.events.append(("down", btn, info.pt.x, info.pt.y))
             elif wparam in (WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP):
-                btn = {WM_LBUTTONUP: 1, WM_RBUTTONUP: 2, WM_MBUTTONUP: 4}[wparam]
+                btn = {WM_LBUTTONUP: 2 if swap else 1,
+                       WM_RBUTTONUP: 1 if swap else 2,
+                       WM_MBUTTONUP: 4}[wparam]
                 self.events.append(("up", btn))
             elif wparam == WM_MOUSEWHEEL:
                 info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
@@ -331,7 +344,6 @@ class App:
         user32.AppendMenuW(menu, MF_STRING, 5, "Beállítások…")
         chk = MF_CHECKED if self.cfg["visible"] else MF_UNCHECKED
         user32.AppendMenuW(menu, MF_STRING | chk, 1, "Macska megjelenítése")
-        user32.AppendMenuW(menu, MF_STRING, 2, "Nyávogás")
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         user32.AppendMenuW(menu, MF_STRING, 99, "Kilépés")
         pt = POINT()
@@ -345,8 +357,6 @@ class App:
             self.panel.open()
         elif cmd == 1:
             self.toggle_visible()
-        elif cmd == 2:
-            self.brain.trigger_meow(self._now())
         elif cmd == 99:
             self.quit()
 
@@ -515,13 +525,15 @@ class App:
         self.cfg["visible"] = bool(vis)
         config.save_config(self.cfg)
         if vis:
-            self.cat_win.show()
             now = self._now()
             px, py = self.cursor_pos()
-            self.brain.x, self.brain.y = float(px), float(py)
-            self.brain.set_idle(now, px, py)
+            tx, ty = self._corner_anchor(px, py) if self.cfg.get("rest_corner") else (px, py)
+            self.brain.x, self.brain.y = float(tx), float(ty)
+            self.brain.set_idle(now, tx, ty)
             self.brain.last_px, self.brain.last_py = px, py
             self.last_frame_key = None
+            self.last_fx_key = None
+            self._render_cat(now)            # előbb blit, utána show (nincs régi képkocka-villanás)
             self.apply_pointer()
         else:
             self.cat_win.hide()
@@ -609,8 +621,8 @@ class App:
         fw, fh, fdata = rendered
         fx = int(round(wx + (cw - fw) * 0.5))
         fy = int(round(wy - fh * 0.45))
-        self.fx_win.show()
         self.fx_win.blit(fw, fh, fdata, fx, fy)
+        self.fx_win.show()
         self.last_fx_key = key
 
     def _render_cat(self, now):
@@ -624,8 +636,9 @@ class App:
         wx = int(round(b.x - hx * pk / 2.0))
         wy = int(round(b.y - hy * pk / 2.0))
         key = (b.dir, b.anim, idx, wx, wy)
-        if key != self.last_frame_key:
+        if key != self.last_frame_key or not self.cat_win.visible:
             self.cat_win.blit(w, h, data, wx, wy)
+            self.cat_win.show()
             self.last_frame_key = key
         self._render_fx(now, wx, wy, w)
 
@@ -662,8 +675,8 @@ class App:
         dy = int(round(my - hy * ph))
         mk = (kind, pw, ph, int(round(alpha * 16)), dx, dy)
         if mk != self.last_marker_key or not self.marker_win.visible:
-            self.marker_win.show()
             self.marker_win.blit(pw, ph, pdata, dx, dy)
+            self.marker_win.show()
             self.last_marker_key = mk
 
     # -------------------------------------------------------- képkocka
@@ -673,7 +686,7 @@ class App:
         self.events.clear()
         self._close_panel_if_outside(events)
         tx, ty = self._corner_anchor(px, py) if self.cfg.get("rest_corner") else (px, py)
-        self.brain.tick(now, dt, tx, ty, events, self.marker.pop)
+        self.brain.tick(now, dt, tx, ty, events, self.marker.pop, real_px=px, real_py=py)
         self._sync_button_state(now)
         self._cat_moving = bool(self.cfg["visible"]) and self.brain.anim in ("walk", "run")
         self._sync_monitor(now, px, py)
@@ -692,7 +705,6 @@ class App:
             return
         if self._cursor_suppressed:
             self._cursor_suppressed = False
-            self.cat_win.show()
             self.last_frame_key = None
             self.last_marker_key = None
             self.last_fx_key = None

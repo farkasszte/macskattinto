@@ -233,6 +233,7 @@ class TestMacskattintoCore(unittest.TestCase):
                 return 1
             return _fn
 
+        win32._CURSOR_CACHE.clear()
         with patch.object(win32.user32, "LoadCursorW", lambda _h, cid: mapping.get(cid.value, 9000 + cid.value)):
             for flags, hcur, exp in (
                 (win32.CURSOR_SHOWING, 1001, "arrow"),
@@ -244,6 +245,96 @@ class TestMacskattintoCore(unittest.TestCase):
             ):
                 with patch.object(win32.user32, "GetCursorInfo", side_effect=fake_info(flags, hcur)):
                     self.assertEqual(win32.cursor_kind(), exp)
+        win32._CURSOR_CACHE.clear()
+
+    def test_config_migrates_blender_pet_id(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = os.path.join(td, "config.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({"pet": "blender"}, f)
+            with patch.object(config, "HERE", td), patch.dict(os.environ, {"APPDATA": os.path.join(td, "empty")}):
+                self.assertEqual(config.load_config()["pet"], "orange")
+
+    def test_config_sanitizes_invalid_values(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = os.path.join(td, "config.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({"size": 1, "marker": 123, "rest_pos": 999, "drag_mode": "bad", "hotkey": None}, f)
+            with patch.object(config, "HERE", td), patch.dict(os.environ, {"APPDATA": os.path.join(td, "empty")}):
+                cfg = config.load_config()
+                self.assertIs(type(cfg["size"]), float)
+                self.assertEqual(cfg["size"], 1.0)
+                self.assertEqual(cfg["marker"], config.DEFAULT_CONFIG["marker"])
+                self.assertEqual(cfg["rest_pos"], config.DEFAULT_CONFIG["rest_pos"])
+                self.assertEqual(cfg["drag_mode"], config.DEFAULT_CONFIG["drag_mode"])
+                self.assertEqual(cfg["hotkey"], config.DEFAULT_CONFIG["hotkey"])
+
+    def test_rest_corner_click_swats_instead_of_drag(self):
+        b = brain.Brain(self.sp, 0.0, 1800, 950, 1800, 950)
+        b.tick(0.02, 0.02, 1800, 950, [("down", 1, 500, 400)], self.mk.pop, real_px=500, real_py=400)
+        b.tick(0.04, 0.02, 1800, 950, [("up", 1)], self.mk.pop, real_px=500, real_py=400)
+        self.assertEqual(b.state, "swat")
+        self.assertEqual(b.anim, "left_paw")
+
+    def test_wheel_ignored_during_drag_sit(self):
+        b = brain.Brain(self.sp, 0.0, 500, 500, 500, 500)
+        b.drag_mode = "sit"
+        b.tick(0.02, 0.02, 500, 500, [("down", 1, 500, 500)], self.mk.pop)
+        b.tick(0.04, 0.02, 620, 500, [], self.mk.pop)
+        b.tick(0.06, 0.02, 640, 500, [("wheel", 120)], self.mk.pop)
+        self.assertEqual(b.state, "drag_sit")
+
+    def test_sleep_t0_cleared_on_roll(self):
+        b = brain.Brain(self.sp, 0.0, 500, 500, 500, 500)
+        b.state = "sleep"
+        b.sleep_t0 = 1.0
+        b.tick(30.0, 0.02, 500, 500, [("wheel", 120)], self.mk.pop)
+        self.assertEqual(b.state, "roll")
+        self.assertIsNone(b.sleep_t0)
+
+    def test_sleep_t0_cleared_on_swat_and_pet(self):
+        b = brain.Brain(self.sp, 0.0, 500, 500, 500, 500)
+        b.state = "sleep"
+        b.sleep_t0 = 1.0
+        b._swat(10.0, 1)
+        self.assertIsNone(b.sleep_t0)
+        b.state = "sleep"
+        b.sleep_t0 = 1.0
+        b.trigger_meow(12.0)
+        self.assertIsNone(b.sleep_t0)
+
+    def test_config_rejects_bool_size(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = os.path.join(td, "config.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({"size": True}, f)
+            with patch.object(config, "HERE", td), patch.dict(os.environ, {"APPDATA": os.path.join(td, "empty")}):
+                self.assertEqual(config.load_config()["size"], config.DEFAULT_CONFIG["size"])
+
+    def test_panel_refresh_clamps_to_work_area(self):
+        class FakeApp:
+            dpi = 1.0
+            cfg = dict(config.DEFAULT_CONFIG, rest_corner=True, rest_pos="br")
+
+            class sprites:
+                @staticmethod
+                def pets_info():
+                    return [("orange", "Vörös macska", (242, 146, 52))]
+
+        p = panel.Panel(FakeApp())
+        p.win = type("W", (), {"visible": True, "blit": lambda *a: None})()
+        p._x, p._y = 1480, 900  # túl lent egy 1920x1032 munkaterülethez
+
+        def fake_mon(_hm, ptr):
+            mi = ptr._obj
+            mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom = 0, 0, 1920, 1032
+            return 1
+
+        with patch.object(panel.user32, "MonitorFromPoint", return_value=1), \
+             patch.object(panel.user32, "GetMonitorInfoW", side_effect=fake_mon):
+            p.refresh()
+        self.assertLessEqual(p._y + p.h, 1032 - 8)
+        self.assertLessEqual(p._x + p.w, 1920 - 8)
 
 
 if __name__ == "__main__":

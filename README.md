@@ -8,9 +8,8 @@ Python 3 + Pillow + Win32 `ctypes` — böngészőmotor és külső futtatókör
 ## Letöltés és indítás
 
 ### Kész Windows-csomag (ajánlott)
-1. Töltsd le a legfrissebb `macskattinto-v1.0.0-win64.zip` fájlt a [Releases](https://github.com/farkasszte/macskattinto/releases) oldalról.
-2. Csomagold ki egy tetszőleges mappába.
-3. Indítsd el a `Macskattinto.exe`-t (a **CC BY 4.0** induló kisállat-csomag már benne van a `pets/` mappában).
+1. Töltsd le a legfrissebb `Macskattinto-Setup-*.exe` telepítőt (ajánlott) vagy a `macskattinto-*-win64.zip` hordozható csomagot a [Releases](https://github.com/farkasszte/macskattinto/releases) oldalról.
+2. Telepítés után (vagy kicsomagolás után) indítsd el a `Macskattinto.exe`-t (a **CC BY 4.0** induló kisállat-csomag már benne van a `pets/` mappában).
    - Tartalmazott cicák: **Vörös**, **Tarka**, **Sziámi**, **Szmoking**, **Ezüst** (mind 8 irány × 16 animáció).
    - Ha további `pets/<id>/` csomagokat teszel a `pets/` mappába, a panel automatikusan megjeleníti őket (nincs üres vagy nem működő gomb).
 
@@ -38,7 +37,7 @@ Egy példány futhat egyszerre (named mutex).
   - *Üljön és várjon* (`sit`): szövegkijelöléskor helyben marad, a kurzor felé fordul, elengedéskor utánad megy.
 - **Görgetés:** a görgő tempójával előre/hátra bukfencezik (`roll`), egész fordulatnál áll meg.
 - **Simogatás & körözés:** gyengéd oda-vissza mozgatás a macskán → `purr_and_turn` (szívecskékkel); ~2 kör a macska körül vagy gyors rázás → `spin_and_fall` (keringő csillagokkal).
-- **Pihenés & alvás:** 1 mp után leül, 2,2 mp után lefekszik, majd alszik (`Zzz`). Hosszú alvás után ébredéskor nyávog egyet (a tálcamenüből is indítható: *Nyávogás*).
+- **Pihenés & alvás:** 1 mp után leül, 2,2 mp után lefekszik, majd alszik (`Zzz`). Hosszú alvás után ébredéskor nyávog egyet.
 - **Sarokban pihenés:** követés helyett a választott sarokban marad (*Bal fent / Jobb fent / Bal lent / Jobb lent*), a rendszerkurzor ilyenkor látható marad.
 - **Elrejtés képernyőképről / képernyőmegosztásról** (`WDA_EXCLUDEFROMCAPTURE`, Windows 10/11).
 - **Jelölők:** Mancs, Pont, Nyíl (a rendszerkurzorból futásidőben kinyerve), Lézer, Gombolyag, Halacska.
