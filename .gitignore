@@ -1,0 +1,19 @@
+# futásidejű / személyes
+__pycache__/
+*.pyc
+config.json
+
+# kinyert (nem terjeszthető) forrás-csíkok és a belőlük épült készletek
+research/dirs/
+research/dirs_orange/
+pets/
+assets/arrow.png
+assets/cat.ico
+assets/atlas.json
+
+# build kimenet
+build/
+dist/
+*.spec
+# eszközök / kísérleti modellek
+tools/

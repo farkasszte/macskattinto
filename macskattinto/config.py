@@ -1,0 +1,152 @@
+# -*- coding: utf-8 -*-
+"""Útvonalak, alapértelmezett konfiguráció, atomikus mentés és Windows autostart."""
+import json
+import os
+import sys
+import winreg
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+APP_ENTRY = os.path.join(HERE, "app.py")
+ASSETS = os.path.join(HERE, "assets")
+PETS = os.path.join(HERE, "pets")          # kisállat-csomagok (pack.json + <irány>/<anim>.webp)
+
+DEFAULT_CONFIG = {
+    "size": 1.0,            # macska mérete (0.75 / 1.0 / 1.25 / 1.5)
+    "visible": True,        # megjelenjen-e
+    "hide_pointer": True,   # a rendszer nyílkurzorja rejtve (a macska van helyette)
+    "marker": "paw",        # jelölő: "paw" (mancs), "dot" (pont), "arrow" (nyílkurzor)
+    "marker_always": False, # jelölő állandóan a kurzornál (csak rejtett nyílnál)
+    "pet": "black",         # a kisállat-csomag id-ja (pets/<id>/)
+    "hotkey": "Ctrl+Alt+C", # megjelenít/elrejt gyorsbillentyű (HOTKEYS lista)
+}
+
+SIZES = [0.75, 1.0, 1.25, 1.5]
+MARKERS = [("paw", "Mancslenyomat"), ("dot", "Pont"), ("arrow", "Nyílkurzor")]
+HOTKEYS = [("Ctrl+Alt+C", 0x0002 | 0x0001, ord("C")),
+           ("Alt+Shift+C", 0x0001 | 0x0004, ord("C")),
+           ("Ctrl+Alt+Shift+C", 0x0002 | 0x0001 | 0x0004, ord("C")),
+           ("Nincs", 0, 0)]
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+RUN_NAME = "Macskattintó"
+LEGACY_RUN_NAME = "CatCursor"      # a régi név (váltáskor töröljük)
+
+
+def _config_paths():
+    """(local, appdata) config-útvonalak."""
+    local = os.path.join(HERE, "config.json")
+    base = os.environ.get("APPDATA")
+    appdata = os.path.join(base, "Macskattinto", "config.json") if base else None
+    return local, appdata
+
+
+def _config_path(write=False):
+    """A config helye: olvasásnál az APPDATA nyer, ha létezik és nem régebbi a helyinél
+    (így írásvédett/Program Files helyi fájl melletti APPDATA-mentés is visszatöltődik)."""
+    local, appdata = _config_paths()
+    has_local = os.path.exists(local)
+    has_app = bool(appdata and os.path.exists(appdata))
+    if write:
+        if has_local:
+            return local
+        if appdata:
+            return appdata
+        return local
+    if has_app:
+        if not has_local:
+            return appdata
+        try:
+            if os.path.getmtime(appdata) >= os.path.getmtime(local):
+                return appdata
+        except OSError:
+            pass
+    return local
+
+
+def _write_json_atomic(path, data):
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=1, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def load_config():
+    cfg = dict(DEFAULT_CONFIG)
+    try:
+        with open(_config_path(), encoding="utf-8") as f:
+            data = json.load(f)
+        for k in cfg:
+            if k in data:
+                cfg[k] = data[k]
+        if "pet" not in data and "coat" in data:
+            cfg["pet"] = data["coat"]              # régi kulcsnév átvitele
+    except Exception:
+        pass
+    return cfg
+
+
+def save_config(cfg):
+    """Atomikus mentés: előbb a helyi config.json (ha létezik), NTFS/read-only hiba
+    esetén pedig APPDATA-ba (os.access helyett valódi íráskísérlettel)."""
+    local, appdata = _config_paths()
+    targets = []
+    if os.path.exists(local):
+        targets.append(local)
+    if appdata and appdata not in targets:
+        targets.append(appdata)
+    if not targets:
+        targets.append(local)
+    for path in targets:
+        try:
+            _write_json_atomic(path, cfg)
+            return
+        except OSError:
+            continue
+
+
+def autostart_command():
+    """„Indulás a Windows-zal”: pythonw.exe + a gyökér app.py, idézőjelezve."""
+    exe = sys.executable
+    if os.path.basename(exe).lower() == "python.exe":
+        pw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        if os.path.exists(pw):
+            exe = pw
+    return '"{}" "{}"'.format(exe, APP_ENTRY)
+
+
+def autostart_enabled():
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            for name in (RUN_NAME, LEGACY_RUN_NAME):
+                try:
+                    winreg.QueryValueEx(k, name)
+                    return True
+                except FileNotFoundError:
+                    pass
+        return False
+    except OSError:
+        return False
+
+
+def set_autostart(on):
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
+        try:
+            winreg.DeleteValue(k, LEGACY_RUN_NAME)      # a régi nevű bejegyzés törlése
+        except FileNotFoundError:
+            pass
+        if on:
+            winreg.SetValueEx(k, RUN_NAME, 0, winreg.REG_SZ, autostart_command())
+        else:
+            try:
+                winreg.DeleteValue(k, RUN_NAME)
+            except FileNotFoundError:
+                pass

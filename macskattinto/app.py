@@ -1,0 +1,611 @@
+# -*- coding: utf-8 -*-
+"""Fő alkalmazásosztály (App), ticker-ciklus, tálcaikon, hook és belépési pont."""
+import atexit
+import ctypes
+import os
+import threading
+import time
+from collections import deque
+from ctypes import wintypes
+
+from . import config
+from .brain import Brain
+from .panel import Panel
+from .sprites import Marker, Sprites
+from .win32 import (
+    HINST,
+    HOOKPROC,
+    HWND_TOPMOST,
+    IMAGE_ICON,
+    LR_LOADFROMFILE,
+    MF_CHECKED,
+    MF_SEPARATOR,
+    MF_STRING,
+    MF_UNCHECKED,
+    MOD_NOREPEAT,
+    MSG,
+    MSLLHOOKSTRUCT,
+    NIF_ICON,
+    NIF_MESSAGE,
+    NIF_TIP,
+    NIM_ADD,
+    NIM_DELETE,
+    NOTIFYICONDATAW,
+    POINT,
+    SM_CXSMICON,
+    SM_CYSMICON,
+    SM_SWAPBUTTON,
+    SWP_NOACTIVATE,
+    SWP_NOMOVE,
+    SWP_NOOWNERZORDER,
+    SWP_NOSENDCHANGING,
+    SWP_NOSIZE,
+    TICK_HZ,
+    TPM_NONOTIFY,
+    TPM_RETURNCMD,
+    TPM_RIGHTBUTTON,
+    VK_LBUTTON,
+    VK_MBUTTON,
+    VK_RBUTTON,
+    WH_MOUSE_LL,
+    WM_APP_TICK,
+    WM_CONTEXTMENU,
+    WM_DESTROY,
+    WM_HOTKEY,
+    WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN,
+    WM_LBUTTONUP,
+    WM_MBUTTONDOWN,
+    WM_MBUTTONUP,
+    WM_MOUSEWHEEL,
+    WM_NULL,
+    WM_RBUTTONDOWN,
+    WM_RBUTTONUP,
+    WM_TRAY,
+    WNDCLASSEXW,
+    WNDPROC,
+    LayeredWindow,
+    cursor_pos as _win_cursor_pos,
+    enable_dpi_awareness,
+    hide_system_cursor,
+    monitor_dpi_scale,
+    monitor_handle,
+    monitor_refresh,
+    restore_cursors,
+    shell32,
+    single_instance,
+    system_dpi_scale,
+    user32,
+)
+
+HIDDEN_HZ = 12.0          # rejtett macskánál (visible=False) ennyi tick elég másodpercenként
+DT_MAX = 0.05             # s: a tickek közti valódi idő felső korlátja (nagy szünet után ne ugorjon)
+
+
+class App:
+    def __init__(self):
+        self.cfg = config.load_config()
+        self.sprites = Sprites(config.ASSETS, config.PETS)
+        if not self.sprites.pets:
+            raise RuntimeError("Nincs kisállat-csomag a pets mappában. Tegyél ide egy csomagot "
+                               "(lásd README – kisállat-csomag): " + config.PETS)
+        self.sprites.set_pet(self.cfg.get("pet", ""))
+        self.cfg["pet"] = self.sprites.pet_id     # érvénytelen/hiányzó id → az első csomag (a panelen is ez aktív)
+        self.dpi = system_dpi_scale()
+        self.running = True
+        self.events = deque()
+
+        self.wndproc_cb = WNDPROC(self._wndproc)
+        self.hook_cb = HOOKPROC(self._hook)
+
+        self._register_classes()
+        # rejtett vezérlő ablak (tálca + hotkey)
+        self.ctl_hwnd = user32.CreateWindowExW(0, "CatCursorCtl", "CatCursorCtl", 0,
+                                               0, 0, 0, 0, None, None, HINST, None)
+        # két réteg-ablak: macska + jelölő
+        self.cat_win = LayeredWindow("CatCursorCat", 120, 130, 0, 0)
+        self.marker_win = LayeredWindow("CatCursorMark", 64, 64, 0, 0)
+
+        self._t = 0.0             # játékóra (a tickek közti valódi eltelt időből, lásd _now)
+        self._tick_last = None    # a legutóbbi WM_APP_TICK valódi időbélyege (perf_counter)
+        self._last_raise = -1.0
+        self._panel_hide_t = None
+        now = self._now()
+        px, py = self.cursor_pos()
+        self._mon = monitor_handle(px, py)
+        self.hz = monitor_refresh(px, py)   # ütem = a kurzor alatti monitor frissítése (240 Hz is)
+        self._hz_next = 0.0
+        self._cat_moving = False
+        self.k = self.cfg["size"] * self.dpi
+        self.sprites.set_scale(self.k)
+
+        self.brain = Brain(self.sprites, now, px, py, px, py)
+        self.brain.s = self.k / 2.0
+        self.marker = Marker(now)
+        self.marker.pop(now - 5, px, py)   # alapból ne villogjon
+        self.marker_pinned = (bool(self.cfg.get("hide_pointer"))
+                              and bool(self.cfg.get("marker_always"))
+                              and bool(self.cfg.get("visible")))
+        self.panel = Panel(self)
+
+        self.last_frame_key = None
+        self.last_marker_key = None
+
+        self.hook = user32.SetWindowsHookExW(WH_MOUSE_LL, self.hook_cb, HINST, 0)
+        self._apply_hotkey()
+        self._tray_add()
+
+        # ütem: a monitor frissítéséhez igazítva (60–240+ Hz) egy ticker-szál
+        # PostMessage(WM_APP_TICK)-et küld, a főszál GetMessage-ciklusa dispatch-el.
+        self._tick_lock = threading.Lock()
+        self._tick_pending = False
+        self._ticker_thread = threading.Thread(target=self._ticker, daemon=True)
+        self._ticker_thread.start()
+
+        # a mentett láthatóság számít (ha rejtve zárták be, rejtve is indul)
+        vis = bool(self.cfg.get("visible", True))
+        self.set_visible(vis)
+        if vis:
+            self.brain.start_loading(self._now())     # induláskori „loading” animáció
+
+    def _now(self):
+        """Játékóra: a tickekből számolt eltelt idő (nem a rendszeróra jitterével)."""
+        return self._t
+
+    def _ticker(self):
+        """A monitor frissítéséhez igazított ütem: PostMessage(WM_APP_TICK), max. 1 sorban.
+        Mozgás közben az utolsó 0,3 ms-t pörögve várjuk; állva elég a sima sleep."""
+        nxt = time.perf_counter()
+        while self.running:
+            hz = self.hz if self.hz > 0 else float(TICK_HZ)
+            if not self.cfg.get("visible", True):
+                hz = min(hz, HIDDEN_HZ)          # rejtett macska: nem kell 240 Hz-es tick
+            nxt += 1.0 / hz
+            d = nxt - time.perf_counter()
+            if d > 0:
+                spin = 0.0003 if self._cat_moving else 0.0
+                if d > spin + 0.0002:
+                    time.sleep(d - spin)
+                while self._cat_moving and time.perf_counter() < nxt:
+                    pass
+            else:
+                nxt = time.perf_counter()
+            should_post = False
+            with self._tick_lock:
+                if not self._tick_pending:
+                    self._tick_pending = True
+                    should_post = True
+            if should_post:
+                # a zászlót PostMessage előtt kell True-ra állítani (különben a főszál hamarabb
+                # törölheti False-ra, mint ahogy a PostMessage visszatér → örökös fagyás);
+                # hiba esetén (0) visszaállítjuk False-ra, hogy ne ragadjon be
+                if not user32.PostMessageW(self.ctl_hwnd, WM_APP_TICK, 0, 0):
+                    with self._tick_lock:
+                        self._tick_pending = False
+
+    # -------------------------------------------------------- ablak osztályok
+    def _register_classes(self):
+        for name in ("CatCursorCtl", "CatCursorCat", "CatCursorMark", "CatCursorPanel"):
+            wc = WNDCLASSEXW()
+            wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
+            wc.style = 0
+            wc.lpfnWndProc = self.wndproc_cb
+            wc.hInstance = HINST
+            wc.lpszClassName = name
+            user32.RegisterClassExW(ctypes.byref(wc))
+
+    def _wndproc(self, hwnd, msg, wparam, lparam):
+        if msg == WM_APP_TICK:
+            with self._tick_lock:
+                self._tick_pending = False
+            # valódi eltelt idő (nem fix 1/hz), DT_MAX korláttal altatás utáni ugrás ellen
+            t_real = time.perf_counter()
+            if self._tick_last is None:
+                dt = 1.0 / (self.hz if self.hz > 0 else float(TICK_HZ))
+            else:
+                dt = max(0.0, min(DT_MAX, t_real - self._tick_last))
+            self._tick_last = t_real
+            self._t += dt
+            self.tick(self._t, dt)
+            return 0
+        pn = getattr(self, "panel", None)
+        if pn is not None and pn.win is not None and hwnd == pn.win.hwnd and msg == WM_LBUTTONDOWN:
+            lx = ctypes.c_short(lparam & 0xFFFF).value
+            ly = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+            pn.click(lx, ly)
+            return 0
+        if msg == WM_TRAY:
+            if lparam in (WM_RBUTTONUP, WM_CONTEXTMENU):
+                self.show_menu()
+            elif lparam == WM_LBUTTONUP:
+                # ha a panel épp most záródott be kívülre kattintás miatt (a tálcaikonéra),
+                # ez a gomb-felengedés ne nyissa újra azonnal
+                if self._panel_hide_t is None or time.perf_counter() - self._panel_hide_t >= 0.35:
+                    self.panel.toggle()
+            elif lparam == WM_LBUTTONDBLCLK:
+                self.toggle_visible()
+            return 0
+        if msg == WM_HOTKEY:
+            self.toggle_visible()
+            return 0
+        if msg == WM_DESTROY:
+            self.running = False
+            user32.PostQuitMessage(0)
+            return 0
+        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+
+    # -------------------------------------------------------- egér hook
+    def _hook(self, ncode, wparam, lparam):
+        if ncode >= 0:
+            if wparam in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN):
+                info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+                btn = {WM_LBUTTONDOWN: 1, WM_RBUTTONDOWN: 2, WM_MBUTTONDOWN: 4}[wparam]
+                self.events.append(("down", btn, info.pt.x, info.pt.y))
+            elif wparam in (WM_LBUTTONUP, WM_RBUTTONUP, WM_MBUTTONUP):
+                btn = {WM_LBUTTONUP: 1, WM_RBUTTONUP: 2, WM_MBUTTONUP: 4}[wparam]
+                self.events.append(("up", btn))
+            elif wparam == WM_MOUSEWHEEL:
+                info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+                delta = ctypes.c_short((info.mouseData >> 16) & 0xFFFF).value
+                self.events.append(("wheel", delta))
+        return user32.CallNextHookEx(None, ncode, wparam, lparam)
+
+    # -------------------------------------------------------- tálca
+    def _tray_data(self, flags):
+        nid = NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+        nid.hWnd = self.ctl_hwnd
+        nid.uID = 1
+        nid.uFlags = flags
+        nid.uCallbackMessage = WM_TRAY
+        nid.hIcon = getattr(self, "hicon", None) or 0
+        nid.szTip = "Macskattintó – macska a kurzoron"
+        return nid
+
+    def _tray_add(self):
+        self.hicon = user32.LoadImageW(None, os.path.join(config.ASSETS, "cat.ico"), IMAGE_ICON,
+                                       user32.GetSystemMetrics(SM_CXSMICON),
+                                       user32.GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE)
+        nid = self._tray_data(NIF_MESSAGE | NIF_ICON | NIF_TIP)
+        shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
+
+    def _tray_remove(self):
+        nid = self._tray_data(0)
+        shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
+        if getattr(self, "hicon", None):
+            user32.DestroyIcon(self.hicon)
+
+    def _apply_hotkey(self):
+        """A beállított gyorsbillentyű regisztrálása (a régit előbb törli). „Nincs” → csak törlés."""
+        try:
+            user32.UnregisterHotKey(self.ctl_hwnd, 1)
+        except Exception:
+            pass
+        self._hotkey_ok = False
+        name = self.cfg.get("hotkey", config.HOTKEYS[0][0])
+        for nm, mods, vk in config.HOTKEYS:
+            if nm == name and vk:
+                self._hotkey_ok = bool(user32.RegisterHotKey(self.ctl_hwnd, 1, mods | MOD_NOREPEAT, vk))
+                return
+
+    # -------------------------------------------------------- menü / panel
+    def show_menu(self):
+        """Tálca jobb klikk: rövid menü — a beállítások a grafikus panelen vannak."""
+        menu = user32.CreatePopupMenu()
+        user32.AppendMenuW(menu, MF_STRING, 5, "Beállítások…")
+        chk = MF_CHECKED if self.cfg["visible"] else MF_UNCHECKED
+        user32.AppendMenuW(menu, MF_STRING | chk, 1, "Macska megjelenítése")
+        user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
+        user32.AppendMenuW(menu, MF_STRING, 99, "Kilépés")
+        pt = POINT()
+        user32.GetCursorPos(ctypes.byref(pt))
+        user32.SetForegroundWindow(self.ctl_hwnd)
+        cmd = user32.TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                                    pt.x, pt.y, 0, self.ctl_hwnd, None)
+        user32.PostMessageW(self.ctl_hwnd, WM_NULL, 0, 0)
+        user32.DestroyMenu(menu)
+        if cmd == 5:
+            self.panel.open()
+        elif cmd == 1:
+            self.toggle_visible()
+        elif cmd == 99:
+            self.quit()
+
+    # -- beállítások (a panel és a menü is ezeket hívja)
+    def set_hide_pointer(self, on):
+        self.cfg["hide_pointer"] = bool(on)
+        self.apply_pointer()
+        config.save_config(self.cfg)
+
+    def set_marker(self, kind):
+        self.cfg["marker"] = kind
+        self.last_marker_key = None
+        config.save_config(self.cfg)
+
+    def set_marker_always(self, on):
+        self.cfg["marker_always"] = bool(on)
+        self.apply_pointer()
+        config.save_config(self.cfg)
+
+    def _apply_scale(self):
+        """A méret (és a DPI) érvényesítése a sprite-okon és az agyon; képkocka és jelölő újrarajzolva."""
+        self.k = self.cfg["size"] * self.dpi
+        self.sprites.set_scale(self.k)
+        self.brain.s = self.k / 2.0
+        self.last_frame_key = None
+        self.last_marker_key = None
+
+    def set_size(self, s):
+        self.cfg["size"] = s
+        self._apply_scale()
+        config.save_config(self.cfg)
+
+    def set_pet(self, key):
+        self.cfg["pet"] = key
+        self.sprites.set_pet(key)
+        self.cfg["pet"] = self.sprites.pet_id       # ismeretlen id esetén az első csomag lesz a kijelölt
+        self.last_frame_key = None
+        self.last_marker_key = None                 # a mancs-jelölő színe is azonnal váltson
+        config.save_config(self.cfg)
+
+    def toggle_autostart(self):
+        try:
+            config.set_autostart(not config.autostart_enabled())
+        except OSError:
+            pass
+
+    def set_hotkey(self, name):
+        self.cfg["hotkey"] = name
+        self._apply_hotkey()
+        config.save_config(self.cfg)
+
+    def panel_action(self, act):
+        """Panel-kattintás: „művelet[:argumentum]”."""
+        kind, _, arg = act.partition(":")
+        if kind == "close":
+            self.panel.hide()
+            return
+        if kind == "quit":
+            self.quit()
+            return
+        if kind == "visible":
+            self.toggle_visible()
+        elif kind == "hide_pointer":
+            self.set_hide_pointer(not self.cfg.get("hide_pointer"))
+        elif kind == "marker":
+            self.set_marker(arg)
+        elif kind == "always":
+            self.set_marker_always(arg == "1")
+        elif kind == "size":
+            self.set_size(float(arg))
+        elif kind == "pet":
+            self.set_pet(arg)
+        elif kind == "autostart":
+            self.toggle_autostart()
+        elif kind == "hotkey":
+            self.set_hotkey(arg)
+        self.panel.refresh()
+
+    def _raise(self):
+        """Ablakok a legfelső z-sáv tetejére: panel legalul, macska fölötte, jelölő legfelül."""
+        wins = []
+        if self.panel.win is not None:
+            wins.append(self.panel.win)
+        wins += [self.cat_win, self.marker_win]
+        for w in wins:
+            if w.visible:
+                user32.SetWindowPos(w.hwnd, wintypes.HWND(HWND_TOPMOST), 0, 0, 0, 0,
+                                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+                                    | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING)
+
+    def toggle_visible(self):
+        self.set_visible(not self.cfg["visible"])
+
+    def apply_pointer(self):
+        """A rendszerkurzor rejtése és a mancslenyomat-állandósítás beállítása."""
+        hide = bool(self.cfg.get("hide_pointer")) and bool(self.cfg.get("visible"))
+        self.marker_pinned = hide and bool(self.cfg.get("marker_always"))
+        hide_system_cursor(hide)
+
+    def set_visible(self, vis):
+        self.cfg["visible"] = bool(vis)
+        config.save_config(self.cfg)
+        if vis:
+            self.cat_win.show()
+            now = self._now()
+            px, py = self.cursor_pos()
+            self.brain.x, self.brain.y = float(px), float(py)
+            self.brain.set_idle(now, px, py)
+            self.brain.last_px, self.brain.last_py = px, py
+            self.last_frame_key = None
+            self.apply_pointer()
+        else:
+            self.cat_win.hide()
+            self.marker_win.hide()
+            self.marker_pinned = False
+            hide_system_cursor(False)
+        if getattr(self, "panel", None) is not None:
+            self.panel.refresh()
+
+    def quit(self):
+        self.running = False
+        user32.PostQuitMessage(0)
+
+    # -------------------------------------------------------- pozíció
+    @staticmethod
+    def cursor_pos():
+        return _win_cursor_pos()
+
+    # -------------------------------------------------------- képkocka al-lépések
+    def _close_panel_if_outside(self, events):
+        if not self.panel.is_open:
+            return
+        for ev in events:
+            if ev[0] == "down":
+                ex, ey = ev[2], ev[3]
+                if not (self.panel._x <= ex < self.panel._x + self.panel.w
+                        and self.panel._y <= ey < self.panel._y + self.panel.h):
+                    self.panel.hide()
+                    self._panel_hide_t = time.perf_counter()
+                    break
+
+    def _sync_button_state(self, now):
+        """Biztonsági háló: elveszett „up” esemény pótlása az OS gombállapotából."""
+        if not self.brain.button_down:
+            return
+        p = self.brain.press
+        if p is not None and now - p.t0 <= 0.2:
+            return
+        held = 0
+        swap = bool(user32.GetSystemMetrics(SM_SWAPBUTTON))
+        lbtn, rbtn = (VK_RBUTTON, VK_LBUTTON) if swap else (VK_LBUTTON, VK_RBUTTON)
+        if user32.GetAsyncKeyState(lbtn) & 0x8000:
+            held |= 1
+        if user32.GetAsyncKeyState(rbtn) & 0x8000:
+            held |= 2
+        if user32.GetAsyncKeyState(VK_MBUTTON) & 0x8000:
+            held |= 4
+        if held != self.brain.button_down:
+            self.brain.button_down = held
+            if p is not None and not (p.btn & held):
+                self.brain.press = None
+
+    def _sync_monitor(self, now, px, py):
+        if now < self._hz_next:
+            return
+        self._hz_next = now + 1.0
+        hz = monitor_refresh(px, py)
+        if hz != self.hz:
+            self.hz = hz
+        mon = monitor_handle(px, py)
+        if mon is not None and mon != self._mon:
+            self._mon = mon
+            dpi = monitor_dpi_scale(px, py)
+            if abs(dpi - self.dpi) > 0.01:
+                self.dpi = dpi
+                self._apply_scale()
+                if self.panel.is_open:
+                    self.panel.refresh()
+
+    def _render_cat(self, now):
+        sp = self.sprites
+        b = self.brain
+        idx = b.anim_index(now)
+        w, h, data = sp.frame(b.dir, b.anim, idx)
+        # horgony: az első mancs talpa (irányonként)
+        pk = sp.k
+        hx, hy = sp.hotspot(b.dir)
+        wx = int(round(b.x - hx * pk / 2.0))
+        wy = int(round(b.y - hy * pk / 2.0))
+        key = (b.dir, b.anim, idx, wx, wy)
+        if key != self.last_frame_key:
+            self.cat_win.blit(w, h, data, wx, wy)
+            self.last_frame_key = key
+
+    def _render_marker(self, now, px, py):
+        st = self.marker.state(now, px, py, self.marker_pinned)
+        if st is None:
+            if self.marker_win.visible:
+                self.marker_win.hide()
+            return
+        sp = self.sprites
+        mx, my, sc, alpha = st
+        kind = self.cfg.get("marker", "paw")
+        if kind not in sp.markers:
+            kind = "paw"
+        if kind == "arrow":
+            sc = 1.0          # a nyílkurzor ne pattogjon
+        msz = sp.marker_px_size(kind, self.dpi, sc)
+        pw, ph, pdata = sp.marker_frame(kind, msz, alpha)
+        hx, hy = sp.marker_hotspot(kind)
+        dx = int(round(mx - hx * pw))
+        dy = int(round(my - hy * ph))
+        mk = (kind, pw, ph, int(round(alpha * 16)), dx, dy)
+        if mk != self.last_marker_key or not self.marker_win.visible:
+            self.marker_win.show()
+            self.marker_win.blit(pw, ph, pdata, dx, dy)
+            self.last_marker_key = mk
+
+    # -------------------------------------------------------- képkocka
+    def tick(self, now, dt):
+        px, py = self.cursor_pos()
+        events = list(self.events)
+        self.events.clear()
+        self._close_panel_if_outside(events)
+        self.brain.tick(now, dt, px, py, events, self.marker.pop)
+        self._sync_button_state(now)
+        self._cat_moving = bool(self.cfg["visible"]) and self.brain.anim in ("walk", "run")
+        self._sync_monitor(now, px, py)
+
+        if not self.cfg["visible"]:
+            return
+        if now - self._last_raise >= 0.1:
+            self._raise()
+            self._last_raise = now
+        self._render_cat(now)
+        self._render_marker(now, px, py)
+
+    # -------------------------------------------------------- ciklus
+    def run(self):
+        msg = MSG()
+        while self.running:
+            if user32.GetMessageW(ctypes.byref(msg), None, 0, 0) <= 0:
+                break
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+
+    def shutdown(self):
+        self.running = False
+        hide_system_cursor(False)
+        try:
+            self._tray_remove()
+        except Exception:
+            pass
+        th = getattr(self, "_ticker_thread", None)
+        if th is not None and th is not threading.current_thread():
+            try:
+                th.join(timeout=0.5)
+            except Exception:
+                pass
+        try:
+            if self.hook:
+                user32.UnhookWindowsHookEx(self.hook)
+            user32.UnregisterHotKey(self.ctl_hwnd, 1)
+        except Exception:
+            pass
+        for w in (getattr(self, "cat_win", None), getattr(self, "marker_win", None),
+                  getattr(getattr(self, "panel", None), "win", None)):
+            if w is not None:
+                try:
+                    w.destroy()
+                except Exception:
+                    pass
+        try:
+            if getattr(self, "ctl_hwnd", None):
+                user32.DestroyWindow(self.ctl_hwnd)
+                self.ctl_hwnd = None
+        except Exception:
+            pass
+
+
+def main():
+    enable_dpi_awareness()
+    atexit.register(restore_cursors)
+    if not single_instance():
+        return                                  # már fut egy példány
+    try:
+        app = None
+        try:
+            app = App()
+            app.run()
+        finally:
+            if app is not None:
+                app.shutdown()
+            restore_cursors()
+    except Exception as exc:  # induláskori hiba: üzenődoboz
+        try:
+            user32.MessageBoxW(None, "Macskattintó hiba:\n{}".format(exc),
+                               "Macskattintó", 0x10)
+        except Exception:
+            pass
+        raise
