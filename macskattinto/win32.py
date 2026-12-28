@@ -20,6 +20,7 @@ HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, WPARAM, LPARAM)
 WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010         # a window zárása (a futó példány leállításához külső PostMessage-val is)
 WM_ENDSESSION = 0x0016    # Windows kijelentkezés / leállítás: kurzor visszaállítása
+WM_SETCURSOR = 0x0020     # a beállítás-panelen a kurzor pontos vezérlése
 WM_NULL = 0x0000
 WM_HOTKEY = 0x0312
 WM_APP = 0x8000
@@ -283,6 +284,8 @@ def _setup_prototypes():
     user32.DestroyIcon.restype = wintypes.BOOL
     user32.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
     user32.LoadCursorW.restype = wintypes.HANDLE
+    user32.SetCursor.argtypes = [wintypes.HANDLE]
+    user32.SetCursor.restype = wintypes.HANDLE
     user32.LoadCursorFromFileW.argtypes = [wintypes.LPCWSTR]
     user32.LoadCursorFromFileW.restype = wintypes.HANDLE
     user32.DestroyCursor.argtypes = [wintypes.HANDLE]

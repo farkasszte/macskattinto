@@ -9,7 +9,7 @@ import unittest
 from collections import OrderedDict
 from unittest.mock import patch
 
-from macskattinto import app as appmod, brain, config, effects, panel, sprites, win32
+from macskattinto import app as appmod, brain, config, effects, panel, sprites, updater, win32
 
 
 class FakeSprites:
@@ -147,7 +147,7 @@ class TestMacskattintoCore(unittest.TestCase):
 
             w, h, _d, regs = panel.Panel(FakeApp())._draw()
             acts = [r[0] for r in regs]
-            self.assertEqual(w, 430)
+            self.assertEqual(w, panel.PANEL_W)
             self.assertEqual(len([a for a in acts if a.startswith("pet:")]), count)
             self.assertEqual("rest_pos:tl" in acts, show_c)
 
@@ -362,6 +362,101 @@ class TestMacskattintoCore(unittest.TestCase):
         self.assertFalse(a._over_panel(50, 300))
         a.panel.is_open = False
         self.assertFalse(a._over_panel(200, 300))
+
+    def test_panel_wm_setcursor_hides_system_cursor(self):
+        a = object.__new__(appmod.App)
+        a.cfg = dict(config.DEFAULT_CONFIG, hide_pointer=True, visible=True, rest_corner=False)
+        a._shell_overlay = False
+        a.panel = type("P", (), {"win": type("W", (), {"hwnd": 777})()})()
+        seen = []
+        with patch.object(win32.user32, "SetCursor", lambda h: seen.append(h) or 0):
+            res = a._wndproc(777, win32.WM_SETCURSOR, 0, 0)
+        self.assertEqual(res, 1)
+        self.assertEqual(seen, [None])
+
+    def test_reduce_motion_blocks_spin_roll_purr(self):
+        b = brain.Brain(self.sp, 0.0, 500, 500, 500, 500)
+        b.reduce_motion = True
+        b.tick(0.02, 0.02, 500, 500, [("wheel", 120)], self.mk.pop)
+        self.assertNotEqual(b.state, "roll")
+        t = 0.02
+        for x in (512, 488, 514, 490, 510):
+            t += 0.08
+            b.tick(t, 0.08, x, 500, [], self.mk.pop)
+        self.assertNotEqual(b.state, "purr")
+        b.path.clear()
+        for i, x in enumerate((500, 560, 500, 560, 500, 560)):
+            b.path.append((t + i * 0.05, x, 500))
+        self.assertFalse(b.try_shake(t + 0.3, 560, 500))
+
+    def test_press_on_text_forces_drag_sit(self):
+        b = brain.Brain(self.sp, 0.0, 500, 500, 500, 500)
+        b.drag_mode = "stretch"
+        b.next_press_on_text = True
+        b.tick(0.02, 0.02, 500, 500, [("down", 1, 500, 500)], self.mk.pop)
+        b.next_press_on_text = False
+        b.tick(0.04, 0.02, 620, 500, [], self.mk.pop)
+        self.assertEqual(b.state, "drag_sit")
+        b.tick(0.06, 0.02, 620, 500, [("up", 1)], self.mk.pop)
+        self.assertFalse(b.press_on_text)
+
+    def test_updater_parse_and_check(self):
+        self.assertEqual(updater.parse_version("v1.2.3"), (1, 2, 3))
+        self.assertGreater(updater.parse_version("v1.0.3"), updater.parse_version("1.0.2"))
+
+        class FakeResp:
+            def __init__(self, payload):
+                self._b = json.dumps(payload).encode("utf-8")
+
+            def read(self):
+                return self._b
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        with patch.object(updater.urllib.request, "urlopen",
+                          return_value=FakeResp({"tag_name": "v9.9.9", "html_url": "https://example.com/r"})):
+            res = updater.check_latest_release("1.0.2")
+            self.assertEqual(res["status"], "update")
+            self.assertEqual(res["latest"], "v9.9.9")
+        with patch.object(updater.urllib.request, "urlopen",
+                          return_value=FakeResp({"tag_name": "v1.0.2", "html_url": "https://example.com/r"})):
+            self.assertEqual(updater.check_latest_release("1.0.2")["status"], "up_to_date")
+
+    def test_follow_target_guard_dodge_dist_and_custom(self):
+        a = object.__new__(appmod.App)
+        a.cfg = dict(config.DEFAULT_CONFIG, guard_mode="dodge", follow_dist="near", rest_corner=False)
+        a.k = 1.0
+        a.dpi = 1.0
+        a._shell_overlay = False
+        a.panel = type("P", (), {"is_open": False, "_x": 0, "_y": 0, "w": 0, "h": 0})()
+        a.brain = type("B", (), {"svx": 1.0, "svy": 0.0})()
+        with patch.object(appmod, "monitor_work_area", return_value=(0, 0, 1920, 1032)):
+            tx, ty = a._follow_target(500, 500, "ibeam")
+            self.assertGreater(tx, 520)
+            a.cfg["guard_mode"] = "stay"
+            a.cfg["follow_dist"] = "far"
+            tx2, _ty2 = a._follow_target(500, 500, "arrow")
+            self.assertLess(tx2, 430)
+            a.cfg["rest_corner"] = True
+            a.cfg["rest_pos"] = "custom"
+            a.cfg["rest_custom"] = [300, 400]
+            self.assertEqual(a._follow_target(900, 900, "arrow"), (300.0, 400.0))
+
+    def test_config_validates_new_fields(self):
+        with tempfile.TemporaryDirectory() as td:
+            cfg_path = os.path.join(td, "config.json")
+            with open(cfg_path, "w", encoding="utf-8") as f:
+                json.dump({"guard_mode": "invalid", "follow_dist": 42, "rest_custom": [100, "x"], "reduce_motion": 1}, f)
+            with patch.object(config, "HERE", td), patch.dict(os.environ, {"APPDATA": os.path.join(td, "empty")}):
+                cfg = config.load_config()
+                self.assertEqual(cfg["guard_mode"], "stay")
+                self.assertEqual(cfg["follow_dist"], "near")
+                self.assertIsNone(cfg["rest_custom"])
+                self.assertTrue(cfg["reduce_motion"])
 
 
 if __name__ == "__main__":

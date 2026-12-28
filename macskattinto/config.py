@@ -12,6 +12,9 @@ APP_ENTRY = os.path.join(HERE, "app.py")
 ASSETS = os.path.join(_BUNDLE, "assets")
 PETS = os.path.join(HERE, "pets")          # kisállat-csomagok (pack.json + <irány>/<anim>.webp)
 
+APP_VERSION = "1.1.0"
+GITHUB_REPO = "farkasszte/macskattinto"
+
 DEFAULT_CONFIG = {
     "size": 1.0,            # macska mérete (0.75 / 1.0 / 1.25 / 1.5)
     "visible": True,        # megjelenjen-e
@@ -23,7 +26,11 @@ DEFAULT_CONFIG = {
     "hide_capture": False,  # elrejtés képernyőkép / képernyőmegosztás elől (WDA_EXCLUDEFROMCAPTURE)
     "drag_mode": "stretch", # húzáskor: "stretch" (nyújtózkodás) vagy "sit" (üljön és várjon)
     "rest_corner": False,   # sarokban pihenés mód (követés helyett a sarokban marad)
-    "rest_pos": "br",       # melyik sarok: "tl", "tr", "bl", "br"
+    "rest_pos": "br",       # melyik sarok: "tl", "tr", "bl", "br", "custom"
+    "rest_custom": None,    # egyedi pozíció [x, y], ha rest_pos == "custom"
+    "guard_mode": "stay",   # szöveg/átméretezés fölött: "stay" | "dodge" | "hide"
+    "follow_dist": "near",  # követési távolság: "near" | "mid" | "far"
+    "reduce_motion": False, # csökkentett mozgás (nincs spin/roll/purr és lebegő effekt)
 }
 
 SIZES = [0.75, 1.0, 1.25, 1.5]
@@ -36,7 +43,9 @@ MARKERS = [
     ("fish", "Halacska"),
 ]
 DRAG_MODES = [("stretch", "Nyújtózkodás"), ("sit", "Üljön és várjon")]
-REST_CORNERS = [("tl", "Bal fent"), ("tr", "Jobb fent"), ("bl", "Bal lent"), ("br", "Jobb lent")]
+REST_CORNERS = [("tl", "Bal f."), ("tr", "Jobb f."), ("bl", "Bal l."), ("br", "Jobb l."), ("custom", "Egyedi")]
+GUARD_MODES = [("stay", "Marad"), ("dodge", "Félreáll"), ("hide", "Elbújik")]
+FOLLOW_DISTS = [("near", "Közel"), ("mid", "Közepes"), ("far", "Távol")]
 HOTKEYS = [("Ctrl+Alt+C", 0x0002 | 0x0001, ord("C")),
            ("Alt+Shift+C", 0x0001 | 0x0004, ord("C")),
            ("Ctrl+Alt+Shift+C", 0x0002 | 0x0001 | 0x0004, ord("C")),
@@ -107,7 +116,7 @@ def _sanitize_config(cfg):
                 out["size"] = sz
         except (TypeError, ValueError):
             pass
-    for bk in ("visible", "hide_pointer", "marker_always", "hide_capture", "rest_corner"):
+    for bk in ("visible", "hide_pointer", "marker_always", "hide_capture", "rest_corner", "reduce_motion"):
         if bk in cfg:
             out[bk] = bool(cfg[bk])
     valid_markers = {k for k, _ in MARKERS}
@@ -119,6 +128,16 @@ def _sanitize_config(cfg):
     valid_corners = {k for k, _ in REST_CORNERS}
     if isinstance(cfg.get("rest_pos"), str) and cfg["rest_pos"] in valid_corners:
         out["rest_pos"] = cfg["rest_pos"]
+    rc = cfg.get("rest_custom")
+    if (isinstance(rc, (list, tuple)) and len(rc) == 2
+            and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in rc)):
+        out["rest_custom"] = [int(round(rc[0])), int(round(rc[1]))]
+    valid_guards = {k for k, _ in GUARD_MODES}
+    if isinstance(cfg.get("guard_mode"), str) and cfg["guard_mode"] in valid_guards:
+        out["guard_mode"] = cfg["guard_mode"]
+    valid_dists = {k for k, _ in FOLLOW_DISTS}
+    if isinstance(cfg.get("follow_dist"), str) and cfg["follow_dist"] in valid_dists:
+        out["follow_dist"] = cfg["follow_dist"]
     valid_hotkeys = {nm for nm, _m, _v in HOTKEYS}
     if isinstance(cfg.get("hotkey"), str) and cfg["hotkey"] in valid_hotkeys:
         out["hotkey"] = cfg["hotkey"]

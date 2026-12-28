@@ -94,6 +94,9 @@ class Brain:
         self.sleep_t0 = None
         self._pending_wake_meow = False
         self.drag_mode = "stretch"   # "stretch" (nyújtózkodás) vagy "sit" (üljön és várjon)
+        self.reduce_motion = False   # True: nincs spin/roll/purr (nyugodtabb munkamód)
+        self.press_on_text = False   # True: szövegkurzorról indult húzás → maradjon ülve
+        self.next_press_on_text = False
         self.press = None        # Press | None
         self.button_down = 0     # lenyomott gombok bitmask (1=bal, 2=jobb, 4=közép)
         self.scroll_d = 0.0      # az aktuális tick wheel-deltája
@@ -208,6 +211,8 @@ class Brain:
 
     def try_pet(self, now, px, py):
         """Lassú, gyengéd oda-vissza mozgatás a macskán → dorombolás (purr_and_turn)."""
+        if self.reduce_motion:
+            return False
         if self.state not in ("idle", "sit") or not self._has_anim("purr_and_turn"):
             return False
         if now - self.last_purr < PET_COOLDOWN:
@@ -240,6 +245,8 @@ class Brain:
 
     def try_circle(self, now):
         """Közel 2 teljes kör a macska körül → megszédülés (spin_and_fall)."""
+        if self.reduce_motion:
+            return False
         if self.state not in ("idle", "walk", "run", "sit", "sleep"):
             return False
         if now - self.last_spin < SPIN_COOLDOWN:
@@ -278,6 +285,8 @@ class Brain:
         return False
 
     def try_shake(self, now, px, py):
+        if self.reduce_motion:
+            return False
         if self.state not in ("idle", "walk", "run", "sit", "sleep"):
             return False
         if now - self.last_spin < SPIN_COOLDOWN:
@@ -331,18 +340,20 @@ class Brain:
             self.button_down |= btn
             if self.press is None:          # egy nyomvatartás alatt a 2. gomb ne írja felül
                 self.press = Press(btn, float(ex), float(ey), now)
+                self.press_on_text = bool(self.next_press_on_text)
         elif kind == "up":
             _, btn = ev
             self.button_down &= ~btn
             p = self.press
             if p is not None and (p.btn & btn):
                 self.press = None
+                self.press_on_text = False
                 # rövid kattintás (mozgás nélkül) = mancsütés; húzásnál nincs paw
                 if (not p.dragged) and (not p.swatted) and (now - p.t0) < CLICK_LONG \
                         and self.state not in ("spin", "roll"):
                     self._swat(now, p.btn)
         elif kind == "wheel":
-            if self.state in ("spin", "stretch", "drag_sit"):   # húzás/forgás közben ne szakítsa félbe
+            if self.reduce_motion or self.state in ("spin", "stretch", "drag_sit"):
                 return
             d = max(-WHEEL_CLAMP, min(WHEEL_CLAMP, float(ev[1])))
             if d:
@@ -412,7 +423,7 @@ class Brain:
         if (p is not None and p.dragged and self.button_down != 0
                 and self.state not in ("spin", "roll", "stretch", "drag_sit")):
             self.sleep_t0 = None
-            if self.drag_mode == "sit":
+            if self.drag_mode == "sit" or self.press_on_text:
                 self.state = "drag_sit"
                 self.play("sit", now)
             else:

@@ -5,11 +5,11 @@ import math
 import os
 from PIL import Image, ImageDraw, ImageFont
 
-from .config import DRAG_MODES, HOTKEYS, MARKERS, REST_CORNERS, SIZES, autostart_enabled
+from .config import DRAG_MODES, FOLLOW_DISTS, GUARD_MODES, HOTKEYS, MARKERS, REST_CORNERS, SIZES, autostart_enabled
 from .sprites import premul_bgra
 from .win32 import MONITORINFOEXW, POINT, LayeredWindow, user32
 
-PANEL_W = 430          # logikai px szélesség
+PANEL_W = 460          # logikai px szélesség
 PANEL_BG = (248, 248, 244, 255)
 CARD_BG = (236, 236, 232, 255)
 TXT = (26, 26, 28, 255)
@@ -68,10 +68,10 @@ class _PanelPainter:
 
     def trow(self, y, label, on, act):
         p = self.px
-        self.d.text((p(22), p(y + 17)), label, font=self.f_label, fill=TXT, anchor="lm")
-        self.toggle(PANEL_W - 22 - 46, y + 5, 46, 24, on)
-        self.regions.append((act, p(12), p(y), p(PANEL_W - 12), p(y + 34)))
-        return y + 40
+        self.d.text((p(20), p(y + 15)), label, font=self.f_label, fill=TXT, anchor="lm")
+        self.toggle(PANEL_W - 20 - 44, y + 4, 44, 22, on)
+        self.regions.append((act, p(12), p(y), p(PANEL_W - 12), p(y + 30)))
+        return y + 34
 
     def seg(self, x, y, w, h, items, sel, fnt=None):
         n = len(items)
@@ -99,13 +99,30 @@ class _PanelPainter:
                         fill=TXT if on else TXT2, anchor="lm")
             self.regions.append((key, p(ix), p(y), p(ix + cw), p(y + h)))
 
-    def sblock(self, y, caption, items, sel, fnt=None):
+    def sblock(self, y, caption, items, sel, fnt=None, warn=None):
         p = self.px
         if caption:
-            self.d.text((p(22), p(y)), caption, font=self.f_label, fill=TXT)
-            y += 21
-        self.seg(22, y, PANEL_W - 44, 30, items, sel, fnt)
-        return y + 38
+            self.d.text((p(20), p(y)), caption, font=self.f_label, fill=TXT)
+            if warn:
+                self.d.text((p(PANEL_W - 20), p(y + 1)), warn, font=self.f_small,
+                            fill=(196, 48, 48, 255), anchor="rt")
+            y += 18
+        self.seg(20, y, PANEL_W - 40, 27, items, sel, fnt)
+        return y + 33
+
+    def sblock_pair(self, y, cap_l, items_l, sel_l, cap_r, items_r, sel_r, fnt=None):
+        """Két szegmentált választó egymás mellett (helytakarékos elrendezés)."""
+        p = self.px
+        gap = 12
+        hw = (PANEL_W - 40 - gap) / 2.0
+        lx = 20
+        rx = 20 + hw + gap
+        self.d.text((p(lx), p(y)), cap_l, font=self.f_label, fill=TXT)
+        self.d.text((p(rx), p(y)), cap_r, font=self.f_label, fill=TXT)
+        y += 18
+        self.seg(lx, y, hw, 27, items_l, sel_l, fnt)
+        self.seg(rx, y, hw, 27, items_r, sel_r, fnt)
+        return y + 33
 
     def finish(self, height):
         pw, ph = self.px(PANEL_W), self.px(height)
@@ -205,39 +222,61 @@ class Panel:
         cfg = self.app.cfg
 
         # fejléc
-        y = 8
-        pt.d.text((p(18), p(y + 19)), "Macskattintó", font=pt.f_title, fill=TXT, anchor="lm")
-        bx = PANEL_W - 18 - 28
-        pt.d.rounded_rectangle([p(bx), p(y + 6), p(bx + 28), p(y + 34)],
-                               radius=p(9), fill=(228, 228, 224, 255))
-        pt.d.line([p(bx + 9), p(y + 14), p(bx + 19), p(y + 26)], fill=TXT2, width=max(1, p(1.7)))
-        pt.d.line([p(bx + 19), p(y + 14), p(bx + 9), p(y + 26)], fill=TXT2, width=max(1, p(1.7)))
-        pt.regions.append(("close", p(bx - 4), p(y + 2), p(bx + 32), p(y + 38)))
-        y += 42 + 8
+        y = 7
+        pt.d.text((p(18), p(y + 17)), "Macskattintó", font=pt.f_title, fill=TXT, anchor="lm")
+        bx = PANEL_W - 18 - 26
+        pt.d.rounded_rectangle([p(bx), p(y + 5), p(bx + 26), p(y + 31)],
+                               radius=p(8), fill=(228, 228, 224, 255))
+        pt.d.line([p(bx + 8), p(y + 13), p(bx + 18), p(y + 23)], fill=TXT2, width=max(1, p(1.7)))
+        pt.d.line([p(bx + 18), p(y + 13), p(bx + 8), p(y + 23)], fill=TXT2, width=max(1, p(1.7)))
+        pt.regions.append(("close", p(bx - 4), p(y + 1), p(bx + 30), p(y + 35)))
+        y += 38 + 6
 
         # 1. kártya: macska
         show_corners = bool(cfg.get("rest_corner"))
-        h1 = 233 + (38 if show_corners else 0)
+        show_custom_btn = show_corners and cfg.get("rest_pos") == "custom"
+        h1 = 286 + (33 if show_corners else 0) + (33 if show_custom_btn else 0)
         pt.card(y, h1)
-        ty = y + 10
+        ty = y + 8
         ty = pt.trow(ty, "Megjelenítése", bool(cfg.get("visible")), "visible")
         ty = pt.trow(ty, "Rendszerkurzor elrejtése", bool(cfg.get("hide_pointer")), "hide_pointer")
         ty = pt.trow(ty, "Elrejtés képernyőképről", bool(cfg.get("hide_capture")), "hide_capture")
+        ty = pt.trow(ty, "Csökkentett mozgás", bool(cfg.get("reduce_motion")), "reduce_motion")
         ty = pt.trow(ty, "Sarokban pihenés", show_corners, "rest_corner")
         if show_corners:
             ty = pt.sblock(ty, "",
                            [("rest_pos:" + k, lab, None) for k, lab in REST_CORNERS],
                            "rest_pos:" + cfg.get("rest_pos", "br"), pt.f_small)
+            if show_custom_btn:
+                picking = bool(getattr(self.app, "_picking_spot", False))
+                rc = cfg.get("rest_custom")
+                if picking:
+                    lab = "Kattints a képernyőre a hely kijelöléséhez…"
+                elif isinstance(rc, (list, tuple)) and len(rc) == 2:
+                    lab = f"Hely kijelölése… (jelenleg: {int(rc[0])}, {int(rc[1])})"
+                else:
+                    lab = "Hely kijelölése…"
+                ty = pt.sblock(ty, "", [("pick_spot", lab, None)], "pick_spot" if picking else "", pt.f_small)
+        ty = pt.sblock_pair(
+            ty,
+            "Szöveg fölött",
+            [("guard_mode:" + k, lab, None) for k, lab in GUARD_MODES],
+            "guard_mode:" + cfg.get("guard_mode", "stay"),
+            "Követési távolság",
+            [("follow_dist:" + k, lab, None) for k, lab in FOLLOW_DISTS],
+            "follow_dist:" + cfg.get("follow_dist", "near"),
+            pt.f_small,
+        )
         pt.sblock(ty, "Húzáskor",
                   [("drag_mode:" + k, lab, None) for k, lab in DRAG_MODES],
                   "drag_mode:" + cfg.get("drag_mode", "stretch"))
-        y += h1 + 8
+        y += h1 + 6
 
         # 2. kártya: jelölő (3-as sorokban, hogy kényelmesen elférjen mind a 6 típus)
         m_rows = [MARKERS[i:i + 3] for i in range(0, len(MARKERS), 3)]
-        h2 = 12 + 59 * 2 + 38 * (len(m_rows) - 1)
+        h2 = 12 + 51 * 2 + 33 * (len(m_rows) - 1)
         pt.card(y, h2)
-        sy = y + 10
+        sy = y + 8
         for ri, chunk in enumerate(m_rows):
             sy = pt.sblock(sy, "Jelölő típusa" if ri == 0 else "",
                            [("marker:" + k, lab, None) for k, lab in chunk],
@@ -245,7 +284,7 @@ class Panel:
         sy = pt.sblock(sy, "Mikor látszódjon",
                        [("always:1", "Mindig", None), ("always:0", "Kattintáskor", None)],
                        "always:1" if cfg.get("marker_always") else "always:0")
-        y += h2 + 8
+        y += h2 + 6
 
         # 3. kártya: megjelenés (kiegyenlített sorok: 5 → 3+2, 8 → 4+4)
         pets = self.app.sprites.pets_info()
@@ -255,9 +294,9 @@ class Panel:
             rows = [pets[i:i + per_row] for i in range(0, len(pets), per_row)]
         else:
             rows = [[]]
-        h3 = 12 + 59 * 2 + 38 * (len(rows) - 1)
+        h3 = 12 + 51 * 2 + 33 * (len(rows) - 1)
         pt.card(y, h3)
-        sy = y + 10
+        sy = y + 8
         sy = pt.sblock(sy, "Méret",
                        [("size:%s" % s_, "{}%".format(int(round(s_ * 100))), None) for s_ in SIZES],
                        "size:%s" % cfg.get("size"))
@@ -265,25 +304,29 @@ class Panel:
             sy = pt.sblock(sy, "Kisállat" if ri == 0 else "",
                            [("pet:" + pid, lab.replace(" macska", ""), sw) for pid, lab, sw in chunk],
                            "pet:" + cfg.get("pet", ""))
-        y += h3 + 8
+        y += h3 + 6
 
         # 4. kártya: rendszer
-        pt.card(y, 111)
-        ty = y + 10
+        hk_warn = None
+        if cfg.get("hotkey", HOTKEYS[0][0]) != "Nincs" and not getattr(self.app, "_hotkey_ok", True):
+            hk_warn = "Foglalt kombináció!"
+        h4 = 95
+        pt.card(y, h4)
+        ty = y + 8
         ty = pt.trow(ty, "Indulás a Windows-zal", bool(autostart_enabled()), "autostart")
         ty = pt.sblock(ty, "Gyorsbillentyű",
                        [("hotkey:" + nm, nm, None) for nm, _m, _v in HOTKEYS],
-                       "hotkey:" + cfg.get("hotkey", HOTKEYS[0][0]), pt.f_small)
-        y += 111 + 8
+                       "hotkey:" + cfg.get("hotkey", HOTKEYS[0][0]), pt.f_small, warn=hk_warn)
+        y += h4 + 6
 
         # lábléc: Kilépés + súgó
-        pt.d.rounded_rectangle([p(22), p(y), p(22 + 92), p(y + 32)],
-                               radius=p(9), fill=(229, 229, 225, 255))
-        pt.d.text((p(22 + 46), p(y + 16)), "Kilépés",
+        pt.d.rounded_rectangle([p(20), p(y), p(20 + 88), p(y + 29)],
+                               radius=p(8), fill=(229, 229, 225, 255))
+        pt.d.text((p(20 + 44), p(y + 14.5)), "Kilépés",
                   font=pt.f_label, fill=(176, 44, 44, 255), anchor="mm")
-        pt.regions.append(("quit", p(18), p(y - 2), p(22 + 96), p(y + 34)))
-        pt.d.text((p(PANEL_W - 22), p(y + 16)), "github.com/farkasszte/macskattinto",
+        pt.regions.append(("quit", p(16), p(y - 2), p(20 + 92), p(y + 31)))
+        pt.d.text((p(PANEL_W - 20), p(y + 14.5)), "github.com/farkasszte/macskattinto",
                   font=pt.f_small, fill=TXT2, anchor="rm")
-        y += 32 + 8
+        y += 29 + 7
 
         return pt.finish(y + 2)

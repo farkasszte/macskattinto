@@ -2,13 +2,15 @@
 """Fő alkalmazásosztály (App), ticker-ciklus, tálcaikon, hook és belépési pont."""
 import atexit
 import ctypes
+import math
 import os
 import threading
 import time
+import webbrowser
 from collections import deque
 from ctypes import wintypes
 
-from . import config
+from . import config, updater
 from .brain import Brain
 from .effects import render_effect_frame
 from .panel import Panel
@@ -64,6 +66,7 @@ from .win32 import (
     WM_NULL,
     WM_RBUTTONDOWN,
     WM_RBUTTONUP,
+    WM_SETCURSOR,
     WM_TRAY,
     WNDCLASSEXW,
     WNDPROC,
@@ -123,6 +126,8 @@ class App:
         self._shell_overlay = False
         self._overlay_next = 0.0
         self._cursor_suppressed = False
+        self._picking_spot = False
+        self._update_checking = False
         now = self._now()
         px, py = self.cursor_pos()
         self._mon = monitor_handle(px, py)
@@ -135,6 +140,7 @@ class App:
         self.brain = Brain(self.sprites, now, px, py, px, py)
         self.brain.s = self.k / 2.0
         self.brain.drag_mode = self.cfg.get("drag_mode", "stretch")
+        self.brain.reduce_motion = bool(self.cfg.get("reduce_motion", False))
         self.marker = Marker(now)
         self.marker.pop(now - 5, px, py)   # alapból ne villogjon
         self.marker_pinned = (bool(self.cfg.get("hide_pointer"))
@@ -209,9 +215,6 @@ class App:
             wc.style = 0
             wc.lpfnWndProc = self.wndproc_cb
             wc.hInstance = HINST
-            if name == "CatCursorPanel":
-                # A panelen ne ragadjon meg az előző ablak kéz / I-beam / egyedi kurzora
-                wc.hCursor = user32.LoadCursorW(None, ctypes.c_void_p(OCR_NORMAL))
             wc.lpszClassName = name
             user32.RegisterClassExW(ctypes.byref(wc))
 
@@ -230,11 +233,20 @@ class App:
             self.tick(self._t, dt)
             return 0
         pn = getattr(self, "panel", None)
-        if pn is not None and pn.win is not None and hwnd == pn.win.hwnd and msg == WM_LBUTTONDOWN:
-            lx = ctypes.c_short(lparam & 0xFFFF).value
-            ly = ctypes.c_short((lparam >> 16) & 0xFFFF).value
-            pn.click(lx, ly)
-            return 0
+        if pn is not None and pn.win is not None and hwnd == pn.win.hwnd:
+            if msg == WM_LBUTTONDOWN:
+                lx = ctypes.c_short(lparam & 0xFFFF).value
+                ly = ctypes.c_short((lparam >> 16) & 0xFFFF).value
+                pn.click(lx, ly)
+                return 0
+            if msg == WM_SETCURSOR:
+                # Rejtett rendszerkurzornál a saját panelen se ugorjon vissza a standard nyíl
+                if (self.cfg.get("hide_pointer") and self.cfg.get("visible")
+                        and not self.cfg.get("rest_corner") and not self._shell_overlay):
+                    user32.SetCursor(None)
+                else:
+                    user32.SetCursor(user32.LoadCursorW(None, ctypes.c_void_p(OCR_NORMAL)))
+                return 1
         if msg == WM_TRAY:
             if lparam in (WM_RBUTTONUP, WM_CONTEXTMENU):
                 self.show_menu()
@@ -348,6 +360,7 @@ class App:
         user32.AppendMenuW(menu, MF_STRING, 5, "Beállítások…")
         chk = MF_CHECKED if self.cfg["visible"] else MF_UNCHECKED
         user32.AppendMenuW(menu, MF_STRING | chk, 1, "Macska megjelenítése")
+        user32.AppendMenuW(menu, MF_STRING, 6, "Frissítés keresése…")
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
         user32.AppendMenuW(menu, MF_STRING, 99, "Kilépés")
         pt = POINT()
@@ -361,8 +374,47 @@ class App:
             self.panel.open()
         elif cmd == 1:
             self.toggle_visible()
+        elif cmd == 6:
+            self.check_for_updates()
         elif cmd == 99:
             self.quit()
+
+    def check_for_updates(self):
+        """Háttérszálon ellenőrzi a legújabb GitHub Release verziót."""
+        if self._update_checking:
+            return
+        self._update_checking = True
+
+        def _worker():
+            try:
+                res = updater.check_latest_release()
+                if res["status"] == "update":
+                    ans = user32.MessageBoxW(
+                        None,
+                        f"Elérhető új verzió: {res['latest']} (jelenlegi: v{config.APP_VERSION}).\n\nMegnyissuk a letöltési oldalt?",
+                        "Macskattintó – frissítés",
+                        0x40 | 0x04,  # MB_ICONINFORMATION | MB_YESNO
+                    )
+                    if ans == 6 and res.get("url"):  # IDYES
+                        webbrowser.open(res["url"])
+                elif res["status"] == "up_to_date":
+                    user32.MessageBoxW(
+                        None,
+                        f"A legfrissebb verziót használod (v{config.APP_VERSION}).",
+                        "Macskattintó – frissítés",
+                        0x40,
+                    )
+                else:
+                    user32.MessageBoxW(
+                        None,
+                        f"Nem sikerült ellenőrizni a frissítéseket:\n{res['error']}",
+                        "Macskattintó – frissítés",
+                        0x30,  # MB_ICONWARNING
+                    )
+            finally:
+                self._update_checking = False
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     # -- beállítások (a panel és a menü is ezeket hívja)
     def set_hide_pointer(self, on):
@@ -427,9 +479,41 @@ class App:
         config.save_config(self.cfg)
 
     def set_rest_pos(self, pos):
-        if pos not in ("tl", "tr", "bl", "br"):
+        if pos not in ("tl", "tr", "bl", "br", "custom"):
             pos = "br"
         self.cfg["rest_pos"] = pos
+        if pos == "custom" and not self.cfg.get("rest_custom"):
+            self._picking_spot = True
+        else:
+            self._picking_spot = False
+        config.save_config(self.cfg)
+
+    def start_pick_spot(self):
+        self.cfg["rest_pos"] = "custom"
+        self.cfg["rest_corner"] = True
+        self._picking_spot = True
+        self.apply_pointer()
+        config.save_config(self.cfg)
+
+    def set_guard_mode(self, mode):
+        if mode not in ("stay", "dodge", "hide"):
+            mode = "stay"
+        self.cfg["guard_mode"] = mode
+        self.last_frame_key = None
+        config.save_config(self.cfg)
+
+    def set_follow_dist(self, dist):
+        if dist not in ("near", "mid", "far"):
+            dist = "near"
+        self.cfg["follow_dist"] = dist
+        config.save_config(self.cfg)
+
+    def set_reduce_motion(self, on):
+        self.cfg["reduce_motion"] = bool(on)
+        self.brain.reduce_motion = self.cfg["reduce_motion"]
+        if self.cfg["reduce_motion"] and self.fx_win.visible:
+            self.fx_win.hide()
+        self.last_fx_key = None
         config.save_config(self.cfg)
 
     def set_drag_mode(self, mode):
@@ -440,15 +524,49 @@ class App:
         config.save_config(self.cfg)
 
     def _corner_anchor(self, px, py):
-        """Sarokban pihenés célpontja a választott sarok (`tl`/`tr`/`bl`/`br`) szerint."""
+        """Sarokban pihenés célpontja a választott sarok (`tl`/`tr`/`bl`/`br`/`custom`) szerint."""
         left, top, right, bottom = monitor_work_area(px, py)
         pad_x = max(56.0, 62.0 * self.k)
         pad_bot = max(24.0, 26.0 * self.k)
         pad_top = max(78.0, 86.0 * self.k)
         pos = self.cfg.get("rest_pos", "br")
+        rc = self.cfg.get("rest_custom")
+        if pos == "custom" and isinstance(rc, (list, tuple)) and len(rc) == 2:
+            cl, ct, cr, cb = monitor_work_area(rc[0], rc[1])
+            ax = max(cl + pad_x * 0.5, min(float(rc[0]), cr - pad_x * 0.5))
+            ay = max(ct + pad_top * 0.6, min(float(rc[1]), cb - pad_bot * 0.5))
+            return float(ax), float(ay)
         ax = (left + pad_x) if "l" in pos else (right - pad_x)
         ay = (top + pad_top) if "t" in pos else (bottom - pad_bot)
         return float(ax), float(ay)
+
+    def _follow_target(self, px, py, ck):
+        """A macska követési célpontja (figyelembe veszi a sarkot, félreállást és követési távolságot)."""
+        if self.cfg.get("rest_corner"):
+            return self._corner_anchor(px, py)
+        guard = self.cfg.get("guard_mode", "stay")
+        if ck in ("ibeam", "system") and guard == "dodge":
+            left, top, right, bottom = monitor_work_area(px, py)
+            dx = 62.0 * self.k
+            dy = 36.0 * self.k
+            tx = px + dx if (px + dx) < (right - 36.0 * self.k) else (px - dx)
+            ty = py + dy if (py + dy) < (bottom - 20.0 * self.k) else (py - dy)
+            return float(max(left + 20.0, min(tx, right - 20.0))), float(max(top + 40.0, min(ty, bottom - 12.0)))
+        dist_mode = self.cfg.get("follow_dist", "near")
+        if dist_mode != "near":
+            off = (42.0 if dist_mode == "mid" else 84.0) * self.dpi
+            # a kurzor mozgási iránya mögé, állva jobbra-le eltolva
+            vx, vy = self.brain.svx, self.brain.svy
+            vm = math.hypot(vx, vy)
+            if vm < 0.1:
+                ux, uy = 0.78, 0.62
+            else:
+                ux, uy = -vx / vm, -vy / vm
+            left, top, right, bottom = monitor_work_area(px, py)
+            tx = px + ux * off
+            ty = py + uy * off
+            return float(max(left + 20.0, min(tx, right - 20.0))), float(max(top + 40.0, min(ty, bottom - 12.0)))
+        return float(px), float(py)
 
     def set_hotkey(self, name):
         self.cfg["hotkey"] = name
@@ -474,6 +592,14 @@ class App:
             self.set_rest_corner(not self.cfg.get("rest_corner"))
         elif kind == "rest_pos":
             self.set_rest_pos(arg)
+        elif kind == "pick_spot":
+            self.start_pick_spot()
+        elif kind == "guard_mode":
+            self.set_guard_mode(arg)
+        elif kind == "follow_dist":
+            self.set_follow_dist(arg)
+        elif kind == "reduce_motion":
+            self.set_reduce_motion(not self.cfg.get("reduce_motion"))
         elif kind == "drag_mode":
             self.set_drag_mode(arg)
         elif kind == "marker":
@@ -514,13 +640,15 @@ class App:
         self.marker_pinned = hide and bool(self.cfg.get("marker_always"))
         hide_system_cursor(hide)
 
-    def _sync_shell_overlay(self, now):
+    def _sync_shell_overlay(self, now, px=None, py=None):
         """Win+Tab / Alt+Tab / Start / Keresés közben a rendszerkurzort átmenetileg visszaállítja."""
         if now < self._overlay_next:
             return
         self._overlay_next = now + 0.1
-        active = bool(self.cfg.get("hide_pointer")) and bool(self.cfg.get("visible")) \
-            and not bool(self.cfg.get("rest_corner")) and is_shell_overlay_active()
+        over_panel = (px is not None and py is not None and self._over_panel(px, py))
+        active = (bool(self.cfg.get("hide_pointer")) and bool(self.cfg.get("visible"))
+                  and not bool(self.cfg.get("rest_corner")) and not over_panel
+                  and is_shell_overlay_active())
         if active != self._shell_overlay:
             self._shell_overlay = active
             self.apply_pointer()
@@ -611,7 +739,7 @@ class App:
     def _render_fx(self, now, wx, wy, cw):
         b = self.brain
         st = b.state
-        if st not in ("sleep", "purr", "spin"):
+        if self.cfg.get("reduce_motion") or st not in ("sleep", "purr", "spin"):
             if self.fx_win.visible:
                 self.fx_win.hide()
             return
@@ -694,20 +822,37 @@ class App:
         px, py = self.cursor_pos()
         events = list(self.events)
         self.events.clear()
-        self._close_panel_if_outside(events)
-        tx, ty = self._corner_anchor(px, py) if self.cfg.get("rest_corner") else (px, py)
-        self.brain.tick(now, dt, tx, ty, events, self.marker.pop, real_px=px, real_py=py)
-        self._sync_button_state(now)
-        self._cat_moving = bool(self.cfg["visible"]) and self.brain.anim in ("walk", "run")
-        self._sync_monitor(now, px, py)
-        self._sync_shell_overlay(now)
-
-        if not self.cfg["visible"]:
-            return
+        if self._picking_spot:
+            picked = False
+            for ev in events:
+                if ev[0] == "down" and ev[1] == 1 and not self._over_panel(ev[2], ev[3]):
+                    self.cfg["rest_custom"] = [int(ev[2]), int(ev[3])]
+                    self.cfg["rest_pos"] = "custom"
+                    self.cfg["rest_corner"] = True
+                    self._picking_spot = False
+                    config.save_config(self.cfg)
+                    if self.panel.is_open:
+                        self.panel.refresh()
+                    picked = True
+                    break
+            if picked:
+                events = []
+        else:
+            self._close_panel_if_outside(events)
+        self._sync_shell_overlay(now, px, py)
         ck = (cursor_kind()
               if (not self.cfg.get("rest_corner") and not self._shell_overlay
                   and not self._over_panel(px, py))
               else "arrow")
+        self.brain.next_press_on_text = (ck == "ibeam")
+        tx, ty = self._follow_target(px, py, ck)
+        self.brain.tick(now, dt, tx, ty, events, self.marker.pop, real_px=px, real_py=py)
+        self._sync_button_state(now)
+        self._cat_moving = bool(self.cfg["visible"]) and self.brain.anim in ("walk", "run")
+        self._sync_monitor(now, px, py)
+
+        if not self.cfg["visible"]:
+            return
         suppressed = self._shell_overlay or (ck in ("custom", "hidden") and not self.panel.is_open)
         if suppressed:
             if not self._cursor_suppressed:
@@ -724,7 +869,16 @@ class App:
         if now - self._last_raise >= 0.1:
             self._raise()
             self._last_raise = now
-        self._render_cat(now)
+        guard_hide = (ck in ("ibeam", "system") and self.cfg.get("guard_mode", "stay") == "hide"
+                      and not self.cfg.get("rest_corner") and not self._over_panel(px, py)
+                      and not self._shell_overlay)
+        if guard_hide:
+            if self.cat_win.visible:
+                self.cat_win.hide()
+            if self.fx_win.visible:
+                self.fx_win.hide()
+        else:
+            self._render_cat(now)
         self._render_marker(now, px, py, ck)
 
     # -------------------------------------------------------- ciklus
