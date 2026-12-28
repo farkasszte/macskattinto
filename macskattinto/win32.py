@@ -104,12 +104,16 @@ _SHELL_OVERLAY_CLASSES = frozenset((
     "TaskSwitcherWnd",                      # Klasszikus Alt+Tab
     "ForegroundStaging",                    # Win10/11 Task View átmeneti ablak
     "TopLevelWindowForOverflowXamlIsland",  # Win11 tálca túlcsordulás
+    "NotifyIconOverflowWindow",             # Tálca ikon-túlcsordulás
+    "ControlCenterWindow",                  # Win11 Gyorsbeállítások / Értesítési központ
 ))
 _SHELL_OVERLAY_PROCS = frozenset((
     "startmenuexperiencehost.exe",
     "searchhost.exe",
     "searchapp.exe",
     "shellexperiencehost.exe",
+    "shellhost.exe",                        # Win11 24H2/25H2 Értesítések / Naptár / Gyorsbeállítások
+    "textinputhost.exe",                    # Win+V vágólap, Win+. emoji panel
 ))
 WDA_NONE = 0x00000000
 WDA_EXCLUDEFROMCAPTURE = 0x00000011

@@ -32,6 +32,7 @@ from .win32 import (
     NIM_ADD,
     NIM_DELETE,
     NOTIFYICONDATAW,
+    OCR_NORMAL,
     POINT,
     SM_CXSMICON,
     SM_CYSMICON,
@@ -208,6 +209,9 @@ class App:
             wc.style = 0
             wc.lpfnWndProc = self.wndproc_cb
             wc.hInstance = HINST
+            if name == "CatCursorPanel":
+                # A panelen ne ragadjon meg az előző ablak kéz / I-beam / egyedi kurzora
+                wc.hCursor = user32.LoadCursorW(None, ctypes.c_void_p(OCR_NORMAL))
             wc.lpszClassName = name
             user32.RegisterClassExW(ctypes.byref(wc))
 
@@ -642,6 +646,12 @@ class App:
             self.last_frame_key = key
         self._render_fx(now, wx, wy, w)
 
+    def _over_panel(self, px, py):
+        pn = getattr(self, "panel", None)
+        return (pn is not None and pn.is_open
+                and pn._x <= px < pn._x + pn.w
+                and pn._y <= py < pn._y + pn.h)
+
     def _render_marker(self, now, px, py, ck="arrow"):
         sp = self.sprites
         # Rejtett rendszerkurzornál a mutató kéz / írási (I-beam) kurzort saját jelölőként rajzoljuk,
@@ -694,8 +704,11 @@ class App:
 
         if not self.cfg["visible"]:
             return
-        ck = cursor_kind() if (not self.cfg.get("rest_corner") and not self._shell_overlay) else "arrow"
-        suppressed = ck in ("custom", "hidden") and not self.panel.is_open
+        ck = (cursor_kind()
+              if (not self.cfg.get("rest_corner") and not self._shell_overlay
+                  and not self._over_panel(px, py))
+              else "arrow")
+        suppressed = self._shell_overlay or (ck in ("custom", "hidden") and not self.panel.is_open)
         if suppressed:
             if not self._cursor_suppressed:
                 self._cursor_suppressed = True

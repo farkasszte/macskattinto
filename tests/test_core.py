@@ -213,9 +213,28 @@ class TestMacskattintoCore(unittest.TestCase):
              patch.object(win32.user32, "GetClassNameW", side_effect=fake_cls("MultitaskingViewFrame")):
             self.assertTrue(win32.is_shell_overlay_active())
         with patch.object(win32.user32, "GetForegroundWindow", return_value=123), \
+             patch.object(win32.user32, "GetClassNameW", side_effect=fake_cls("ControlCenterWindow")):
+            self.assertTrue(win32.is_shell_overlay_active())
+        with patch.object(win32.user32, "GetForegroundWindow", return_value=123), \
              patch.object(win32.user32, "GetClassNameW", side_effect=fake_cls("Chrome_WidgetWin_1")), \
              patch.object(win32.user32, "GetWindowThreadProcessId", return_value=1):
             self.assertFalse(win32.is_shell_overlay_active())
+        def fake_pid(_hwnd, ptr):
+            ptr._obj.value = 4242
+            return 1
+
+        def fake_exe(_hp, _fl, buf, sz_ptr):
+            buf.value = r"C:\Windows\SystemApps\ShellHost.exe"
+            sz_ptr._obj.value = len(buf.value)
+            return 1
+
+        with patch.object(win32.user32, "GetForegroundWindow", return_value=123), \
+             patch.object(win32.user32, "GetClassNameW", side_effect=fake_cls("Windows.UI.Core.CoreWindow")), \
+             patch.object(win32.user32, "GetWindowThreadProcessId", side_effect=fake_pid), \
+             patch.object(win32.kernel32, "OpenProcess", return_value=999), \
+             patch.object(win32.kernel32, "QueryFullProcessImageNameW", side_effect=fake_exe), \
+             patch.object(win32.kernel32, "CloseHandle", return_value=1):
+            self.assertTrue(win32.is_shell_overlay_active())
 
     def test_cursor_kind_distinguishes_custom_and_hidden(self):
         mapping = {
@@ -335,6 +354,14 @@ class TestMacskattintoCore(unittest.TestCase):
             p.refresh()
         self.assertLessEqual(p._y + p.h, 1032 - 8)
         self.assertLessEqual(p._x + p.w, 1920 - 8)
+
+    def test_over_panel_helper(self):
+        a = object.__new__(appmod.App)
+        a.panel = type("P", (), {"is_open": True, "_x": 100, "_y": 200, "w": 430, "h": 500})()
+        self.assertTrue(a._over_panel(200, 300))
+        self.assertFalse(a._over_panel(50, 300))
+        a.panel.is_open = False
+        self.assertFalse(a._over_panel(200, 300))
 
 
 if __name__ == "__main__":
