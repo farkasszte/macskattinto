@@ -7,15 +7,20 @@ Python 3 + Pillow + Win32 `ctypes` — böngészőmotor és külső futtatókör
 
 ## Letöltés és indítás
 
-1. Klónozd vagy töltsd le a repót.
-2. Töltsd le a **CC BY 4.0** induló kisállat-csomagot a [Releases](https://github.com/farkasszte/macskattinto/releases) oldalról (`macskattinto-pets-cc-by-4.0.zip`), és csomagold ki a `pets/` mappába úgy, hogy pl. `pets/blender/pack.json` létezzen.
+### Kész Windows-csomag (ajánlott)
+1. Töltsd le a legfrissebb `macskattinto-v1.0.0-win64.zip` fájlt a [Releases](https://github.com/farkasszte/macskattinto/releases) oldalról.
+2. Csomagold ki egy tetszőleges mappába.
+3. Indítsd el a `Macskattinto.exe`-t (a **CC BY 4.0** induló kisállat-csomag már benne van a `pets/` mappában).
    - Tartalmazott cicák: **Vörös**, **Tarka**, **Sziámi**, **Szmoking**, **Ezüst** (mind 8 irány × 16 animáció).
-   - Ha a repóban helyileg más `pets/<id>/` csomagok is vannak, a panel automatikusan megjeleníti őket (nincs üres vagy nem működő gomb).
-3. Telepítsd a Pillow-t (ha még nincs meg):
+   - Ha további `pets/<id>/` csomagokat teszel a `pets/` mappába, a panel automatikusan megjeleníti őket (nincs üres vagy nem működő gomb).
+
+### Forráskódból indítás
+1. Klónozd vagy töltsd le a repót, és másold mellé a `pets/` mappát a Release ZIP-ből.
+2. Telepítsd a Pillow-t (ha még nincs meg):
    ```powershell
    py -3 -m pip install pillow
    ```
-4. Indítás: dupla klikk a `run.bat`-ra, vagy `pyw -3 app.py` / `pythonw app.py`.
+3. Indítás: dupla klikk a `run.bat`-ra, vagy `pyw -3 app.py` / `pythonw app.py`.
 
 Egy példány futhat egyszerre (named mutex).
 - **Kilépés:** tálcaikon jobb klikk → *Kilépés*.
